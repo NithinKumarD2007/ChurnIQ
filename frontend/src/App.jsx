@@ -1,98 +1,120 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import AppLayout from './components/layout/AppLayout';
-import Dashboard from './pages/Dashboard';
-import PhasePlaceholder from './pages/PhasePlaceholder';
+import ProtectedRoute from './components/layout/ProtectedRoute';
 
-const ROUTES = [
-  {
-    path: '/customers',
-    title: 'Customers',
-    subtitle: 'Customer directory, search, filtering, and risk classification',
-    phase: 'Phase 2 / 5 / 6',
-    description:
-      'Paginated customer records, historical churn labels, search, sorting, and customer detail views will be implemented in Phases 2, 5, and 6.',
-  },
-  {
-    path: '/predict',
-    title: 'Churn Prediction',
-    subtitle: 'Individual customer churn probability & retention recommendations',
-    phase: 'Phase 2 / 4 / 6',
-    description:
-      'Structured individual customer prediction form wired to the FastAPI scikit-learn pipeline and Supabase prediction history.',
-  },
-  {
-    path: '/bulk-analysis',
-    title: 'Bulk Analysis',
-    subtitle: 'Batch CSV churn scoring, validation, and export',
-    phase: 'Phase 2 / 4 / 6',
-    description:
-      'Drag-and-drop CSV upload, schema validation, row-level rejection reporting, batch ML scoring, and CSV export.',
-  },
-  {
-    path: '/analytics',
-    title: 'Analytics',
-    subtitle: 'Historical churn segmentation and aggregated insights',
-    phase: 'Phase 2 / 4 / 6',
-    description:
-      'Customer segmentation by tenure, contract type, monthly charges, internet service, and payment method with data-derived insights.',
-  },
-  {
-    path: '/model-insights',
-    title: 'Model Insights',
-    subtitle: 'Evaluation metrics, model comparison, and feature attribution',
-    phase: 'Phase 3 / 4 / 6',
-    description:
-      'Stratified holdout metrics, confusion matrix, model selection comparison, and feature importance derived from the trained pipeline.',
-  },
-  {
-    path: '/history',
-    title: 'Prediction History',
-    subtitle: 'Audit log of individual and bulk churn predictions',
-    phase: 'Phase 2 / 5 / 6',
-    description:
-      'Filterable and paginated prediction audit records persisted per authenticated user in Supabase PostgreSQL.',
-  },
-  {
-    path: '/settings',
-    title: 'Settings',
-    subtitle: 'Account preferences and configurable risk thresholds',
-    phase: 'Phase 2 / 5',
-    description:
-      'User profile details, password reset, risk threshold configuration, and session management.',
-  },
-];
+// Auth pages (no layout shell)
+import Login from './pages/Login';
+import Register from './pages/Register';
+import ForgotPassword from './pages/ForgotPassword';
+
+// App pages (inside AppLayout)
+import Dashboard from './pages/Dashboard';
+import Customers from './pages/Customers';
+import CustomerDetails from './pages/CustomerDetails';
+import Prediction from './pages/Prediction';
+import BulkAnalysis from './pages/BulkAnalysis';
+import Analytics from './pages/Analytics';
+import ModelInsights from './pages/ModelInsights';
+import PredictionHistory from './pages/PredictionHistory';
+import Settings from './pages/Settings';
+
+function AppPage({ title, subtitle, children }) {
+  return (
+    <ProtectedRoute>
+      <AppLayout title={title} subtitle={subtitle}>
+        {children}
+      </AppLayout>
+    </ProtectedRoute>
+  );
+}
 
 export default function App() {
   return (
     <BrowserRouter>
       <Routes>
+        {/* Public auth routes */}
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+
+        {/* Root redirect */}
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
+
+        {/* Protected app routes */}
         <Route
           path="/dashboard"
           element={
-            <AppLayout
-              title="Dashboard"
-              subtitle="Telecom Customer Churn Intelligence Overview"
-            >
+            <AppPage title="Dashboard" subtitle="Telecom Customer Churn Intelligence Overview">
               <Dashboard />
-            </AppLayout>
+            </AppPage>
           }
         />
-        {ROUTES.map((route) => (
-          <Route
-            key={route.path}
-            path={route.path}
-            element={
-              <AppLayout title={route.title} subtitle={route.subtitle}>
-                <PhasePlaceholder
-                  title={route.title}
-                  phase={route.phase}
-                  description={route.description}
-                />
-              </AppLayout>
-            }
-          />
-        ))}
+        <Route
+          path="/customers"
+          element={
+            <AppPage title="Customers" subtitle="Customer directory, search, filtering and risk classification">
+              <Customers />
+            </AppPage>
+          }
+        />
+        <Route
+          path="/customers/:customerId"
+          element={
+            <AppPage title="Customer Details" subtitle="Account profile, subscription services and prediction history">
+              <CustomerDetails />
+            </AppPage>
+          }
+        />
+        <Route
+          path="/predict"
+          element={
+            <AppPage title="Churn Prediction" subtitle="Individual customer churn probability and retention recommendations">
+              <Prediction />
+            </AppPage>
+          }
+        />
+        <Route
+          path="/bulk-analysis"
+          element={
+            <AppPage title="Bulk Analysis" subtitle="Batch CSV churn scoring, validation and export">
+              <BulkAnalysis />
+            </AppPage>
+          }
+        />
+        <Route
+          path="/analytics"
+          element={
+            <AppPage title="Analytics" subtitle="Historical churn segmentation and aggregated pattern insights">
+              <Analytics />
+            </AppPage>
+          }
+        />
+        <Route
+          path="/model-insights"
+          element={
+            <AppPage title="Model Insights" subtitle="Evaluation metrics, model comparison and feature attribution">
+              <ModelInsights />
+            </AppPage>
+          }
+        />
+        <Route
+          path="/history"
+          element={
+            <AppPage title="Prediction History" subtitle="Audit log of individual and bulk churn predictions">
+              <PredictionHistory />
+            </AppPage>
+          }
+        />
+        <Route
+          path="/settings"
+          element={
+            <AppPage title="Settings" subtitle="Account preferences and configurable risk thresholds">
+              <Settings />
+            </AppPage>
+          }
+        />
+
+        {/* Catch-all */}
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
     </BrowserRouter>

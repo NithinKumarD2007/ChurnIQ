@@ -1,106 +1,264 @@
-import { useEffect, useState } from 'react';
-import { RefreshCw, Server, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Percent,
+  RefreshCw,
+  ShieldAlert,
+  Users,
+} from 'lucide-react';
+import { Link } from 'react-router-dom';
+import BarMetricChart from '../components/charts/BarMetricChart';
+import DonutDistributionChart from '../components/charts/DonutDistributionChart';
 import Card from '../components/common/Card';
+import EmptyState from '../components/common/EmptyState';
+import ErrorBanner from '../components/common/ErrorBanner';
+import LoadingState from '../components/common/LoadingState';
+import StatCard from '../components/common/StatCard';
 import StatusBadge from '../components/common/StatusBadge';
-import { fetchHealthStatus } from '../services/api';
+import { extractApiError } from '../services/api';
+import {
+  getChurnDistribution,
+  getDashboardSummary,
+  getRiskDistribution,
+} from '../services/dashboardService';
+import { CHART_COLORS } from '../utils/constants';
+import { formatNumber, formatPercent } from '../utils/formatters';
 
 export default function Dashboard() {
-  const [health, setHealth] = useState(null);
+  const [dateRange, setDateRange] = useState('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [summary, setSummary] = useState(null);
+  const [churnDist, setChurnDist] = useState(null);
+  const [riskDist, setRiskDist] = useState(null);
 
-  async function checkBackend() {
+  const loadDashboard = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const data = await fetchHealthStatus();
-      setHealth(data);
+      const params = dateRange === 'all' ? {} : { date_range: dateRange };
+      const [summaryRes, churnRes, riskRes] = await Promise.all([
+        getDashboardSummary(params),
+        getChurnDistribution(params),
+        getRiskDistribution(params),
+      ]);
+      setSummary(summaryRes);
+      setChurnDist(churnRes);
+      setRiskDist(riskRes);
     } catch (err) {
-      setHealth(null);
-      setError(err?.message || 'Unable to reach FastAPI backend.');
+      setSummary(null);
+      setChurnDist(null);
+      setRiskDist(null);
+      setError(extractApiError(err, 'Unable to load dashboard analytics.'));
     } finally {
       setLoading(false);
     }
-  }
+  }, [dateRange]);
 
   useEffect(() => {
-    checkBackend();
-  }, []);
+    loadDashboard();
+  }, [loadDashboard]);
+
+  const hasRecords =
+    summary &&
+    ((summary.total_customers ?? 0) > 0 || (summary.total_predictions ?? 0) > 0);
+
+  const churnPieData = churnDist
+    ? [
+        { name: 'Churned', value: churnDist.churned ?? 0, color: CHART_COLORS.churned },
+        { name: 'Retained', value: churnDist.retained ?? 0, color: CHART_COLORS.retained },
+      ]
+    : [];
+
+  const riskPieData = riskDist
+    ? [
+        { name: 'High Risk', value: riskDist.high ?? 0, color: CHART_COLORS.churned },
+        { name: 'Medium Risk', value: riskDist.medium ?? 0, color: CHART_COLORS.medium },
+        { name: 'Low Risk', value: riskDist.low ?? 0, color: CHART_COLORS.retained },
+      ]
+    : [];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <Card
-        title="Platform Initialization Status"
-        subtitle="Phase 1 verification of the ChurnIQ React shell, design tokens, and FastAPI backend connectivity"
-        action={
-          <button type="button" className="btn btn-secondary" onClick={checkBackend} disabled={loading}>
-            <RefreshCw size={15} />
-            <span>{loading ? 'Checking...' : 'Check API'}</span>
-          </button>
-        }
-      >
-        <div className="grid-2">
-          <div
-            style={{
-              padding: 16,
-              borderRadius: 'var(--radius-md)',
-              border: '1px solid var(--color-border)',
-              backgroundColor: 'var(--color-surface-muted)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: '0.875rem' }}>
-                <Server size={16} />
-                FastAPI Backend Health
-              </span>
-              {loading ? (
-                <StatusBadge variant="neutral">Checking</StatusBadge>
-              ) : health?.status === 'ok' ? (
-                <StatusBadge variant="success">Connected</StatusBadge>
-              ) : (
-                <StatusBadge variant="danger">Unreachable</StatusBadge>
-              )}
-            </div>
-            {health && (
-              <div style={{ fontSize: '0.825rem', color: 'var(--color-text-secondary)', lineHeight: 1.6 }}>
-                <div>Service: <strong>{health.service}</strong></div>
-                <div>Environment: <strong>{health.environment}</strong></div>
-                <div>Version: <strong>{health.version}</strong></div>
-              </div>
-            )}
-            {error && (
-              <div style={{ fontSize: '0.825rem', color: 'var(--color-risk-high)', marginTop: 4 }}>
-                {error}
-              </div>
-            )}
-          </div>
-
-          <div
-            style={{
-              padding: 16,
-              borderRadius: 'var(--radius-md)',
-              border: '1px solid var(--color-border)',
-              backgroundColor: 'var(--color-surface-muted)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: '0.875rem' }}>
-                <ShieldCheck size={16} />
-                Design System Tokens
-              </span>
-              <StatusBadge variant="success">Active</StatusBadge>
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
-              <StatusBadge variant="danger">High Risk (&ge; 0.70)</StatusBadge>
-              <StatusBadge variant="warning">Medium Risk (0.40 - 0.69)</StatusBadge>
-              <StatusBadge variant="success">Low Risk (&lt; 0.40)</StatusBadge>
-            </div>
-            <p style={{ margin: '10px 0 0', fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
-              Dashboard KPIs and Recharts analytics will populate from real Supabase records and ML predictions in Phases 3–6.
-            </p>
-          </div>
+      <div className="page-header">
+        <div>
+          <h2 className="page-header-title">Executive Churn Overview</h2>
+          <p className="page-header-subtitle">
+            Historical demonstration metrics and model-predicted churn risk across telecom accounts
+          </p>
         </div>
-      </Card>
+        <div className="page-header-actions">
+          <select
+            className="form-select"
+            style={{ width: 170 }}
+            aria-label="Filter dashboard date range"
+            value={dateRange}
+            onChange={(e) => setDateRange(e.target.value)}
+          >
+            <option value="all">All Records</option>
+            <option value="30d">Last 30 Days</option>
+            <option value="90d">Last 90 Days</option>
+            <option value="365d">Last 12 Months</option>
+          </select>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={loadDashboard}
+            disabled={loading}
+          >
+            <RefreshCw size={15} />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <ErrorBanner
+          title="Dashboard data unavailable"
+          message={error}
+          onRetry={loadDashboard}
+          variant="warning"
+        />
+      )}
+
+      {loading ? (
+        <LoadingState message="Loading dashboard KPIs and churn distributions..." />
+      ) : !hasRecords ? (
+        <Card
+          title="Get Started with ChurnIQ"
+          subtitle="Fresh account onboarding — no customer records or predictions recorded yet"
+        >
+          <EmptyState
+            title="No dashboard metrics to display yet"
+            description="All KPIs and charts are computed strictly from real database records and ML prediction outputs. Once the backend API and historical dataset / predictions are active, live analytics will appear here."
+            action={
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
+                <Link to="/predict" className="btn btn-primary">
+                  Run Individual Prediction
+                </Link>
+                <Link to="/bulk-analysis" className="btn btn-secondary">
+                  Upload Bulk CSV
+                </Link>
+              </div>
+            }
+          />
+        </Card>
+      ) : null}
+
+      <div className="kpi-grid">
+        <StatCard
+          label="Total Customers"
+          value={summary ? formatNumber(summary.total_customers) : '—'}
+          meta="Stored customer profiles in workspace"
+          icon={Users}
+        />
+        <StatCard
+          label="Predicted High-Risk"
+          value={summary ? formatNumber(summary.high_risk_customers) : '—'}
+          meta="Model output (probability ≥ 0.70)"
+          icon={ShieldAlert}
+          badge={<StatusBadge variant="danger">High</StatusBadge>}
+        />
+        <StatCard
+          label="Predicted Medium-Risk"
+          value={summary ? formatNumber(summary.medium_risk_customers) : '—'}
+          meta="Model output (0.40 – 0.69)"
+          icon={AlertTriangle}
+          badge={<StatusBadge variant="warning">Medium</StatusBadge>}
+        />
+        <StatCard
+          label="Predicted Low-Risk"
+          value={summary ? formatNumber(summary.low_risk_customers) : '—'}
+          meta="Model output (probability < 0.40)"
+          icon={CheckCircle2}
+          badge={<StatusBadge variant="success">Low</StatusBadge>}
+        />
+        <StatCard
+          label="Actual Historical Churn Rate"
+          value={summary ? formatPercent(summary.historical_churn_rate) : '—'}
+          meta="Calculated strictly from records with known historical labels"
+          icon={Percent}
+        />
+        <StatCard
+          label="Total Predictions Performed"
+          value={summary ? formatNumber(summary.total_predictions) : '—'}
+          meta="Individual + bulk scoring runs"
+          icon={Activity}
+        />
+      </div>
+
+      <div className="grid-2">
+        <Card
+          title="A. Historical Churn Distribution"
+          subtitle="Known historical outcomes (Churned vs Retained)"
+        >
+          <DonutDistributionChart data={churnPieData} />
+        </Card>
+
+        <Card
+          title="B. Predicted Customer Risk Distribution"
+          subtitle="Model-predicted risk tiers (High, Medium, Low)"
+        >
+          <DonutDistributionChart data={riskPieData} />
+        </Card>
+
+        <Card
+          title="C. Monthly Charges Analysis"
+          subtitle="Average monthly charges across churned vs retained customers"
+        >
+          <BarMetricChart
+            data={summary?.monthly_charges_comparison || []}
+            xKey="group"
+            bars={[
+              { dataKey: 'avg_monthly_charges', name: 'Avg Monthly Charges ($)', color: CHART_COLORS.primary },
+            ]}
+          />
+        </Card>
+
+        <Card
+          title="D. Contract Type Analysis"
+          subtitle="Churn distribution across Month-to-month, One-year, and Two-year plans"
+        >
+          <BarMetricChart
+            data={summary?.contract_analysis || []}
+            xKey="contract"
+            bars={[
+              { dataKey: 'churned', name: 'Churned', color: CHART_COLORS.churned },
+              { dataKey: 'retained', name: 'Retained', color: CHART_COLORS.retained },
+            ]}
+          />
+        </Card>
+
+        <Card
+          title="E. Customer Tenure Analysis"
+          subtitle="Customer tenure cohorts against historical churn patterns"
+        >
+          <BarMetricChart
+            data={summary?.tenure_analysis || []}
+            xKey="tenure_group"
+            bars={[
+              { dataKey: 'churn_rate', name: 'Churn Rate (%)', color: CHART_COLORS.primary },
+            ]}
+            yUnit="%"
+          />
+        </Card>
+
+        <Card
+          title="F. Payment Method Analysis"
+          subtitle="Comparison of churn patterns across billing payment methods"
+        >
+          <BarMetricChart
+            data={summary?.payment_method_analysis || []}
+            xKey="payment_method"
+            bars={[
+              { dataKey: 'churned', name: 'Churned', color: CHART_COLORS.churned },
+              { dataKey: 'retained', name: 'Retained', color: CHART_COLORS.retained },
+            ]}
+          />
+        </Card>
+      </div>
     </div>
   );
 }
