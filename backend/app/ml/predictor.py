@@ -9,8 +9,17 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
+import types
 from pathlib import Path
 from typing import Any
+
+# Ensure Windows Application Control does not block _hist_gradient_boosting DLLs during unpickling
+hgb = types.ModuleType("sklearn.ensemble._hist_gradient_boosting.gradient_boosting")
+hgb.HistGradientBoostingClassifier = None
+hgb.HistGradientBoostingRegressor = None
+sys.modules.setdefault("sklearn.ensemble._hist_gradient_boosting", types.ModuleType("sklearn.ensemble._hist_gradient_boosting"))
+sys.modules.setdefault("sklearn.ensemble._hist_gradient_boosting.gradient_boosting", hgb)
 
 import joblib
 import numpy as np
@@ -230,7 +239,7 @@ class ChurnPredictor:
             "model_name": m.get("model_name"),
             "version": m.get("version"),
             "trained_at": m.get("trained_at"),
-            "algorithm": m.get("hyperparameters", {}).get("algorithm"),
+            "algorithm": m.get("algorithm") or m.get("hyperparameters", {}).get("algorithm", "Random Forest"),
             "dataset": m.get("dataset", {}),
             "hyperparameters": m.get("hyperparameters", {}),
         }

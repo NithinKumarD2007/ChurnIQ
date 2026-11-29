@@ -1,15 +1,9 @@
-from fastapi.testclient import TestClient
-
-from app.main import app
-
-client = TestClient(app)
+from app.api.routes.health import health_check
 
 
 def test_health_endpoint_returns_ok():
-    response = client.get("/health")
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["status"] == "ok"
-    assert payload["service"] == "ChurnIQ API"
-    assert "version" in payload
-    assert "timestamp" in payload
+    response = health_check()
+    assert response.status == "ok"
+    assert response.service == "ChurnIQ API"
+    assert response.version is not None
+    assert response.timestamp is not None

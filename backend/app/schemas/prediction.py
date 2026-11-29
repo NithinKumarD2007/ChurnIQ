@@ -1,10 +1,9 @@
-"""Pydantic schemas for prediction endpoints."""
+"""Pydantic schemas for all Phase 4 endpoints."""
 
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
-
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -14,15 +13,13 @@ class RiskLevel(str, Enum):
     low = "Low"
 
 
+# ── Prediction Input & Output ───────────────────────────────────────────────
 class CustomerFeatures(BaseModel):
     """Input features for a single customer churn prediction."""
-
-    # --- Numeric ---
     tenure: int = Field(..., ge=0, le=120, description="Months as customer")
-    MonthlyCharges: float = Field(..., ge=0, le=200, description="Monthly charge in USD")
+    MonthlyCharges: float = Field(..., ge=0, le=250, description="Monthly charge in USD")
     TotalCharges: float = Field(..., ge=0, description="Total charges to date in USD")
 
-    # --- Categorical (match IBM Telco column names exactly) ---
     gender: str = Field(..., description="Male or Female")
     SeniorCitizen: str = Field(..., description="Yes or No")
     Partner: str = Field(..., description="Yes or No")
@@ -38,10 +35,7 @@ class CustomerFeatures(BaseModel):
     StreamingMovies: str = Field(..., description="Yes / No / No internet service")
     Contract: str = Field(..., description="Month-to-month / One year / Two year")
     PaperlessBilling: str = Field(..., description="Yes or No")
-    PaymentMethod: str = Field(
-        ...,
-        description="Electronic check / Mailed check / Bank transfer (automatic) / Credit card (automatic)",
-    )
+    PaymentMethod: str = Field(..., description="Payment method category")
 
     @field_validator("gender")
     @classmethod
@@ -72,27 +66,28 @@ class CustomerFeatures(BaseModel):
         return v
 
 
-class PredictionResult(BaseModel):
-    """Single-customer prediction output."""
+class RiskFactor(BaseModel):
+    factor: str
+    impact: str
+    description: str
 
+
+class PredictionResult(BaseModel):
     churn_probability: float = Field(..., ge=0.0, le=1.0)
     churn_prediction: bool
     risk_level: RiskLevel
     risk_score: float = Field(..., ge=0.0, le=100.0)
-    top_risk_factors: list[dict]
-    retention_recommendations: list[str]
+    top_risk_factors: List[RiskFactor]
+    retention_recommendations: List[str]
     model_version: str
 
 
 class BulkPredictionRow(BaseModel):
-    """One row of a bulk prediction result (may include customerID)."""
-
     customerID: Optional[str] = None
     churn_probability: float
     churn_prediction: bool
     risk_level: RiskLevel
     risk_score: float
-    # Echo back a subset of features for display
     tenure: Optional[int] = None
     MonthlyCharges: Optional[float] = None
     Contract: Optional[str] = None
@@ -105,4 +100,84 @@ class BulkPredictionResponse(BaseModel):
     medium_risk_count: int
     low_risk_count: int
     average_churn_probability: float
-    results: list[BulkPredictionRow]
+    results: List[BulkPredictionRow]
+
+
+# ── Customer & History Schemas ─────────────────────────────────────────────
+class CustomerSummary(BaseModel):
+    customerID: str
+    gender: str
+    SeniorCitizen: str
+    tenure: int
+    Contract: str
+    MonthlyCharges: float
+    TotalCharges: float
+    Churn: Optional[str] = None
+    risk_level: Optional[RiskLevel] = None
+    churn_probability: Optional[float] = None
+
+
+class PaginatedCustomersResponse(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    items: List[CustomerSummary]
+
+
+class CustomerDetailResponse(BaseModel):
+    customerID: str
+    profile: Dict[str, Any]
+    services: Dict[str, Any]
+    billing: Dict[str, Any]
+    latest_prediction: Optional[PredictionResult] = None
+
+
+# ── Analytics & Dashboard Schemas ──────────────────────────────────────────
+class DashboardSummaryResponse(BaseModel):
+    total_customers: int
+    predicted_high_risk: int
+    predicted_medium_risk: int
+    predicted_low_risk: int
+    historical_churn_rate: float
+    total_predictions_performed: int
+
+
+class DistributionItem(BaseModel):
+    name: str
+    value: int
+    percentage: float
+    color: Optional[str] = None
+
+
+class AnalyticsDistributionResponse(BaseModel):
+    title: str
+    data: List[DistributionItem]
+
+
+# ── Model Insight Schemas ──────────────────────────────────────────────────
+class ModelInfoResponse(BaseModel):
+    status: str
+    model_name: Optional[str] = None
+    version: Optional[str] = None
+    algorithm: Optional[str] = None
+    trained_at: Optional[str] = None
+    dataset: Optional[Dict[str, Any]] = None
+    hyperparameters: Optional[Dict[str, Any]] = None
+
+
+class ModelMetricsResponse(BaseModel):
+    accuracy: float
+    precision: float
+    recall: float
+    f1_score: float
+    roc_auc: float
+    confusion_matrix: Dict[str, int]
+    classification_report: Dict[str, Any]
+    test_set_size: int
+    churn_rate_test: float
+
+
+class FeatureImportanceItem(BaseModel):
+    feature: str
+    importance: float

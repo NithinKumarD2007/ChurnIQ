@@ -1,0 +1,147 @@
+"""FastAPI route for ML predictions (single customer & bulk CSV)."""
+
+from __future__ import annotations
+
+import csv
+import io
+import logging
+from datetime import datetime, timezone
+from typing import List, Optional
+
+from fastapi import APIRouter, File, HTTPException, UploadFile, status
+
+from app.core.config import get_settings
+from app.ml.predictor import ChurnPredictor
+from app.schemas.prediction import (
+    BulkPredictionResponse,
+    BulkPredictionRow,
+    CustomerFeatures,
+    PredictionResult,
+    RiskLevel,
+)
+from app.services.customer_repo import CustomerRepository
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api", tags=["Predictions"])
+settings = get_settings()
+
+
+@router.post(
+    "/predict",
+    response_model=PredictionResult,
+    summary="Predict churn probability for an individual customer",
+)
+async def predict_single(customer: CustomerFeatures):
+    predictor = ChurnPredictor.get()
+    if not predictor.is_ready:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Prediction model is not loaded. Ensure ML pipeline has generated the artifacts.",
+        )
+
+    try:
+        features_dict = customer.model_dump()
+        result = predictor.predict(features_dict)
+
+        # Audit/log prediction in repository
+        CustomerRepository.get().record_prediction({
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "customer_features": features_dict,
+            "prediction": result,
+        })
+        return result
+    except Exception as e:
+        logger.exception("Error processing customer prediction")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Inference error: {str(e)}",
+        )
+
+
+@router.post(
+    "/predict/bulk",
+    response_model=BulkPredictionResponse,
+    summary="Batch churn prediction via CSV file upload",
+)
+async def predict_bulk(file: UploadFile = File(...)):
+    if not file.filename or not file.filename.lower().endswith(".csv"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid file format. Upload a valid CSV file.",
+        )
+
+    predictor = ChurnPredictor.get()
+    if not predictor.is_ready:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Prediction model is not loaded.",
+        )
+
+    # Validate file size limit
+    contents = await file.read()
+    max_bytes = settings.max_csv_upload_mb * 1024 * 1024
+    if len(contents) > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Uploaded file exceeds {settings.max_csv_upload_mb}MB limit.",
+        )
+
+    try:
+        text_stream = io.StringIO(contents.decode("utf-8-sig"))
+        reader = csv.DictReader(text_stream)
+        records = list(reader)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to parse CSV file: {str(e)}",
+        )
+
+    if not records:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="CSV file contains no data rows.",
+        )
+
+    if len(records) > 5000:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Bulk upload maximum limit is 5,000 rows per request.",
+        )
+
+    # Clean numeric features
+    cleaned_records = []
+    for r in records:
+        cleaned = dict(r)
+        try:
+            cleaned["tenure"] = int(cleaned.get("tenure", 0))
+            cleaned["MonthlyCharges"] = float(cleaned.get("MonthlyCharges", 0.0))
+            cleaned["TotalCharges"] = float(cleaned.get("TotalCharges", 0.0) or (cleaned["tenure"] * cleaned["MonthlyCharges"]))
+        except (ValueError, TypeError):
+            cleaned["tenure"] = 0
+            cleaned["MonthlyCharges"] = 0.0
+            cleaned["TotalCharges"] = 0.0
+        cleaned_records.append(cleaned)
+
+    try:
+        bulk_results = predictor.predict_bulk(cleaned_records)
+    except Exception as e:
+        logger.exception("Error executing bulk prediction")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Bulk inference failed: {str(e)}",
+        )
+
+    # Compute summary KPIs
+    high_count = sum(1 for r in bulk_results if r["risk_level"] == "High")
+    med_count = sum(1 for r in bulk_results if r["risk_level"] == "Medium")
+    low_count = sum(1 for r in bulk_results if r["risk_level"] == "Low")
+    avg_prob = sum(r["churn_probability"] for r in bulk_results) / len(bulk_results)
+
+    return BulkPredictionResponse(
+        total_records=len(bulk_results),
+        high_risk_count=high_count,
+        medium_risk_count=med_count,
+        low_risk_count=low_count,
+        average_churn_probability=round(avg_prob, 4),
+        results=[BulkPredictionRow(**r) for r in bulk_results],
+    )

@@ -1,20 +1,19 @@
-# NEXT_TASK: Phase 4 — Backend API Development
+# NEXT_TASK: Phase 5 — Supabase Database & Auth Integration
 
 ## Current Task
-Implement the core FastAPI endpoints connecting the frontend service interfaces to the ML predictor and demonstration database.
+Create the database schema, security policies, and authentication verification linking Supabase PostgreSQL and Supabase Auth with FastAPI and the React frontend.
 
 ## Acceptance Criteria
-1. Prediction Endpoints:
-   - `POST /api/predict`: Single-customer inference returning probability, risk category, key factors, and retention advice.
-   - `POST /api/predict/bulk`: Multipart CSV upload & JSON batch scoring with summary statistics.
-2. Model Insight Endpoints:
-   - `GET /api/model/info`: Return model metadata, version, algorithm details.
-   - `GET /api/model/metrics`: Return test metrics, confusion matrix, ROC-AUC.
-   - `GET /api/model/features`: Return top ranked feature importances.
-3. Customer & Analytics Endpoints:
-   - `GET /api/customers`: Paginated customer list with search & filter support.
-   - `GET /api/customers/{id}`: Customer detail record and feature payload.
-   - `GET /api/analytics/churn`: Aggregated historical churn distributions.
-4. Testing & Verification:
-   - Expand `tests/test_predict.py` and `tests/test_model.py`.
-   - Verify all endpoints respond with HTTP 200 using valid payloads.
+1. PostgreSQL Schema Migrations in `supabase/migrations/`:
+   - `001_initial_schema.sql`: Table definitions for `profiles`, `customers`, `predictions`, `prediction_items`, `model_registry`.
+   - `002_rls_policies.sql`: Row-Level Security policies allowing user-isolated predictions and public/role-based reads.
+2. Backend Supabase Integration:
+   - FastAPI dependency to verify incoming Bearer JWT tokens from Supabase Auth (`app/core/auth.py`).
+   - Secure database repository connecting through Supabase Python client or SQLAlchemy.
+3. Frontend Supabase Auth:
+   - Configure `@supabase/supabase-js` client in `frontend/src/services/supabaseClient.js`.
+   - Wire `authService.js` to real Supabase Auth methods (`signInWithPassword`, `signUp`, `resetPasswordForEmail`).
+   - Verify active session token forwarding in Axios request interceptor (`frontend/src/services/api.js`).
+4. Verification:
+   - Validate migration syntax.
+   - Run backend tests with mock and live auth headers.

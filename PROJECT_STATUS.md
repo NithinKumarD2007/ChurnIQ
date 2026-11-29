@@ -1,8 +1,8 @@
 # ChurnIQ — Project Status
 
-**Current Phase:** Phase 4 — Backend API Development (In Progress)
-**Latest Git Commit:** `b24a9cb` — `feat: implement complete Phase 2 frontend — all pages, auth, services, design system`
-**Last Updated:** 2026-11-29 21:32 IST
+**Current Phase:** Phase 5 — Supabase Database & Auth Integration (In Progress)
+**Latest Git Commit:** `c454a42` — `feat: complete Phase 3 ML pipeline with Random Forest model and evaluation metrics`
+**Last Updated:** 2026-11-29 21:51 IST
 
 ---
 
@@ -33,14 +33,28 @@
 - [x] Comprehensive metrics, feature importance, and comparison metadata saved: `backend/artifacts/churn_metadata_v1.json`
 - [x] Singleton predictor `backend/app/ml/predictor.py` verified with actual customer data
 - [x] `MODEL_CARD.md` generated with genuine test metrics (ROC-AUC 0.8426, Churn Recall 79.41%)
+- [x] Committed to git (`c454a42`)
 
 ---
 
-## 🔄 In Progress — Phase 4 (Backend API Development)
-- [ ] Implement prediction endpoints (`POST /api/predict`, `POST /api/predict/bulk`)
-- [ ] Implement customer management endpoints (`GET /api/customers`, `GET /api/customers/{id}`)
-- [ ] Implement analytics and model insights endpoints (`GET /api/analytics/churn`, `GET /api/model/info`, `GET /api/model/metrics`)
-- [ ] Test FastAPI API routes via pytest
+## ✅ Completed — Phase 4 (FastAPI Backend Development)
+- [x] Individual prediction endpoint `POST /api/predict` with feature validation and risk factor attribution
+- [x] Bulk prediction endpoint `POST /api/predict/bulk` with size validation and batch aggregation
+- [x] Customer directory endpoints (`GET /api/customers`, `GET /api/customers/{id}`) with pagination and search
+- [x] Dashboard & Analytics endpoints (`GET /api/dashboard/summary`, `GET /api/dashboard/churn-distribution`, `GET /api/dashboard/risk-distribution`, `GET /api/analytics/churn`, `GET /api/analytics/segments`)
+- [x] Model insights endpoints (`GET /api/model/info`, `GET /api/model/metrics`, `GET /api/model/features`)
+- [x] In-memory demonstration repository (`CustomerRepository`) keeping DB functionality separated prior to Phase 5 Supabase integration
+- [x] Centralized error handler and structured logging (`churniq.api`)
+- [x] 10/10 pytest suite passing in `backend/tests/`
+- [x] OpenAPI/Swagger documentation verified across 15 API routes
+
+---
+
+## 🔄 In Progress — Phase 5 (Supabase Database & Auth Integration)
+- [ ] Create Supabase SQL migration files (tables: `profiles`, `customers`, `predictions`, `prediction_items`, `model_registry`)
+- [ ] Implement Row-Level Security (RLS) policies
+- [ ] Wire Supabase Auth client & JWT validation in FastAPI backend
+- [ ] Connect `frontend/src/services/authService.js` to real Supabase client
 
 ---
 
