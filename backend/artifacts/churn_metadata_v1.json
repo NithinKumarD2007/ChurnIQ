@@ -1,0 +1,270 @@
+{
+  "model_name": "ChurnIQ Random Forest v1",
+  "algorithm": "Random Forest",
+  "version": "1.0.0",
+  "trained_at": "2026-11-29T16:01:03.249454+00:00",
+  "dataset": {
+    "source": "IBM Telco Customer Churn (Demonstration Dataset)",
+    "total_rows": 7043,
+    "train_rows": 5634,
+    "test_rows": 1409,
+    "historical_churn_rate": 0.2654
+  },
+  "features": {
+    "numeric": [
+      "tenure",
+      "MonthlyCharges",
+      "TotalCharges"
+    ],
+    "categorical": [
+      "gender",
+      "SeniorCitizen",
+      "Partner",
+      "Dependents",
+      "PhoneService",
+      "MultipleLines",
+      "InternetService",
+      "OnlineSecurity",
+      "OnlineBackup",
+      "DeviceProtection",
+      "TechSupport",
+      "StreamingTV",
+      "StreamingMovies",
+      "Contract",
+      "PaperlessBilling",
+      "PaymentMethod"
+    ],
+    "target": "Churn"
+  },
+  "candidates_comparison": {
+    "Logistic Regression": {
+      "cv_roc_auc_mean": 0.846,
+      "cv_roc_auc_std": 0.0124,
+      "test_metrics": {
+        "accuracy": 0.7381,
+        "precision": 0.5043,
+        "recall": 0.7834,
+        "f1_score": 0.6136,
+        "roc_auc": 0.8415,
+        "confusion_matrix": {
+          "tn": 747,
+          "fp": 288,
+          "fn": 81,
+          "tp": 293
+        },
+        "classification_report": {
+          "Retained": {
+            "precision": 0.9021739130434783,
+            "recall": 0.7217391304347827,
+            "f1-score": 0.8019323671497585,
+            "support": 1035.0
+          },
+          "Churned": {
+            "precision": 0.504302925989673,
+            "recall": 0.7834224598930482,
+            "f1-score": 0.6136125654450262,
+            "support": 374.0
+          },
+          "accuracy": 0.7381121362668559,
+          "macro avg": {
+            "precision": 0.7032384195165756,
+            "recall": 0.7525807951639154,
+            "f1-score": 0.7077724662973923,
+            "support": 1409.0
+          },
+          "weighted avg": {
+            "precision": 0.7965644388361517,
+            "recall": 0.7381121362668559,
+            "f1-score": 0.7519454219137259,
+            "support": 1409.0
+          }
+        },
+        "test_set_size": 1409,
+        "churn_rate_test": 0.2654
+      }
+    },
+    "Random Forest": {
+      "cv_roc_auc_mean": 0.8472,
+      "cv_roc_auc_std": 0.0096,
+      "test_metrics": {
+        "accuracy": 0.7544,
+        "precision": 0.5247,
+        "recall": 0.7941,
+        "f1_score": 0.6319,
+        "roc_auc": 0.8426,
+        "confusion_matrix": {
+          "tn": 766,
+          "fp": 269,
+          "fn": 77,
+          "tp": 297
+        },
+        "classification_report": {
+          "Retained": {
+            "precision": 0.9086595492289442,
+            "recall": 0.740096618357488,
+            "f1-score": 0.8157614483493077,
+            "support": 1035.0
+          },
+          "Churned": {
+            "precision": 0.5247349823321554,
+            "recall": 0.7941176470588235,
+            "f1-score": 0.6319148936170212,
+            "support": 374.0
+          },
+          "accuracy": 0.7544357700496807,
+          "macro avg": {
+            "precision": 0.7166972657805498,
+            "recall": 0.7671071327081558,
+            "f1-score": 0.7238381709831645,
+            "support": 1409.0
+          },
+          "weighted avg": {
+            "precision": 0.8067519636935298,
+            "recall": 0.7544357700496807,
+            "f1-score": 0.7669618660427959,
+            "support": 1409.0
+          }
+        },
+        "test_set_size": 1409,
+        "churn_rate_test": 0.2654
+      }
+    }
+  },
+  "cv_results": {
+    "strategy": "StratifiedKFold(n_splits=5)",
+    "metric": "roc_auc",
+    "mean": 0.8472,
+    "std": 0.0096,
+    "scores": [
+      0.8431,
+      0.8332,
+      0.844,
+      0.858,
+      0.858
+    ]
+  },
+  "test_metrics": {
+    "accuracy": 0.7544,
+    "precision": 0.5247,
+    "recall": 0.7941,
+    "f1_score": 0.6319,
+    "roc_auc": 0.8426,
+    "confusion_matrix": {
+      "tn": 766,
+      "fp": 269,
+      "fn": 77,
+      "tp": 297
+    },
+    "classification_report": {
+      "Retained": {
+        "precision": 0.9086595492289442,
+        "recall": 0.740096618357488,
+        "f1-score": 0.8157614483493077,
+        "support": 1035.0
+      },
+      "Churned": {
+        "precision": 0.5247349823321554,
+        "recall": 0.7941176470588235,
+        "f1-score": 0.6319148936170212,
+        "support": 374.0
+      },
+      "accuracy": 0.7544357700496807,
+      "macro avg": {
+        "precision": 0.7166972657805498,
+        "recall": 0.7671071327081558,
+        "f1-score": 0.7238381709831645,
+        "support": 1409.0
+      },
+      "weighted avg": {
+        "precision": 0.8067519636935298,
+        "recall": 0.7544357700496807,
+        "f1-score": 0.7669618660427959,
+        "support": 1409.0
+      }
+    },
+    "test_set_size": 1409,
+    "churn_rate_test": 0.2654
+  },
+  "top_features": [
+    {
+      "feature": "Contract_Month-to-month",
+      "importance": 0.144459
+    },
+    {
+      "feature": "tenure",
+      "importance": 0.120114
+    },
+    {
+      "feature": "Contract_Two year",
+      "importance": 0.08963
+    },
+    {
+      "feature": "TotalCharges",
+      "importance": 0.079061
+    },
+    {
+      "feature": "OnlineSecurity_No",
+      "importance": 0.071398
+    },
+    {
+      "feature": "MonthlyCharges",
+      "importance": 0.057927
+    },
+    {
+      "feature": "InternetService_Fiber optic",
+      "importance": 0.054251
+    },
+    {
+      "feature": "TechSupport_No",
+      "importance": 0.049034
+    },
+    {
+      "feature": "PaymentMethod_Electronic check",
+      "importance": 0.033031
+    },
+    {
+      "feature": "Contract_One year",
+      "importance": 0.029746
+    },
+    {
+      "feature": "OnlineBackup_No",
+      "importance": 0.025595
+    },
+    {
+      "feature": "InternetService_DSL",
+      "importance": 0.017338
+    },
+    {
+      "feature": "OnlineSecurity_Yes",
+      "importance": 0.016792
+    },
+    {
+      "feature": "DeviceProtection_No internet service",
+      "importance": 0.013493
+    },
+    {
+      "feature": "TechSupport_No internet service",
+      "importance": 0.01314
+    },
+    {
+      "feature": "StreamingTV_No internet service",
+      "importance": 0.012464
+    },
+    {
+      "feature": "TechSupport_Yes",
+      "importance": 0.011989
+    },
+    {
+      "feature": "PaperlessBilling_Yes",
+      "importance": 0.011573
+    },
+    {
+      "feature": "DeviceProtection_No",
+      "importance": 0.010802
+    },
+    {
+      "feature": "PaperlessBilling_No",
+      "importance": 0.008676
+    }
+  ]
+}

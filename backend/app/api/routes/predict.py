@@ -1,4 +1,4 @@
-"""FastAPI route for ML predictions (single customer & bulk CSV)."""
+"""FastAPI route for ML predictions (single customer & bulk CSV) with Auth integration."""
 
 from __future__ import annotations
 
@@ -8,10 +8,11 @@ import logging
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
+from app.core.auth import AuthUser, get_current_user_optional, get_current_user_required
 from app.core.config import get_settings
-from app.ml.predictor import ChurnPredictor
+from app.ml.predictor import ALL_FEATURES, ChurnPredictor
 from app.schemas.prediction import (
     BulkPredictionResponse,
     BulkPredictionRow,
@@ -31,7 +32,10 @@ settings = get_settings()
     response_model=PredictionResult,
     summary="Predict churn probability for an individual customer",
 )
-async def predict_single(customer: CustomerFeatures):
+async def predict_single(
+    customer: CustomerFeatures,
+    current_user: Optional[AuthUser] = Depends(get_current_user_optional),
+):
     predictor = ChurnPredictor.get()
     if not predictor.is_ready:
         raise HTTPException(
@@ -40,15 +44,24 @@ async def predict_single(customer: CustomerFeatures):
         )
 
     try:
-        features_dict = customer.model_dump()
+        features_dict = customer.model_dump(exclude={"customer_id"})
         result = predictor.predict(features_dict)
 
-        # Audit/log prediction in repository
-        CustomerRepository.get().record_prediction({
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "customer_features": features_dict,
-            "prediction": result,
-        })
+        # Persist prediction linked to the authenticated user ID (or anonymous)
+        user_id = current_user.id if isinstance(current_user, AuthUser) else None
+        CustomerRepository.get().record_prediction(
+            {
+                "customer_id": customer.customer_id or f"PRED-{datetime.now(timezone.utc).strftime('%H%M%S')}",
+                "customer_features": features_dict,
+                "prediction": result,
+                "churn_probability": result["churn_probability"],
+                "risk_level": result["risk_level"],
+                "risk_category": result["risk_level"],
+                "prediction_source": "single",
+                "model_version": result.get("model_version", "1.0.0"),
+            },
+            user_id=user_id,
+        )
         return result
     except Exception as e:
         logger.exception("Error processing customer prediction")
@@ -63,7 +76,10 @@ async def predict_single(customer: CustomerFeatures):
     response_model=BulkPredictionResponse,
     summary="Batch churn prediction via CSV file upload",
 )
-async def predict_bulk(file: UploadFile = File(...)):
+async def predict_bulk(
+    file: UploadFile = File(...),
+    current_user: Optional[AuthUser] = Depends(get_current_user_optional),
+):
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -77,7 +93,6 @@ async def predict_bulk(file: UploadFile = File(...)):
             detail="Prediction model is not loaded.",
         )
 
-    # Validate file size limit
     contents = await file.read()
     max_bytes = settings.max_csv_upload_mb * 1024 * 1024
     if len(contents) > max_bytes:
@@ -108,10 +123,22 @@ async def predict_bulk(file: UploadFile = File(...)):
             detail="Bulk upload maximum limit is 5,000 rows per request.",
         )
 
-    # Clean numeric features
+    csv_columns = set(records[0].keys())
+    missing_cols = [col for col in ALL_FEATURES if col not in csv_columns]
+    if missing_cols:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"CSV is missing required feature columns: {', '.join(missing_cols)}",
+        )
+
     cleaned_records = []
     for r in records:
         cleaned = dict(r)
+        sc = str(cleaned.get("SeniorCitizen", "No")).strip()
+        if sc in ("1", "true", "True", "yes", "Yes"):
+            cleaned["SeniorCitizen"] = "Yes"
+        elif sc in ("0", "false", "False", "no", "No", ""):
+            cleaned["SeniorCitizen"] = "No"
         try:
             cleaned["tenure"] = int(cleaned.get("tenure", 0))
             cleaned["MonthlyCharges"] = float(cleaned.get("MonthlyCharges", 0.0))
@@ -131,11 +158,24 @@ async def predict_bulk(file: UploadFile = File(...)):
             detail=f"Bulk inference failed: {str(e)}",
         )
 
-    # Compute summary KPIs
     high_count = sum(1 for r in bulk_results if r["risk_level"] == "High")
     med_count = sum(1 for r in bulk_results if r["risk_level"] == "Medium")
     low_count = sum(1 for r in bulk_results if r["risk_level"] == "Low")
     avg_prob = sum(r["churn_probability"] for r in bulk_results) / len(bulk_results)
+
+    # Persist bulk upload record connected to the user
+    user_id = current_user.id if isinstance(current_user, AuthUser) else None
+    CustomerRepository.get().record_bulk_upload(
+        {
+            "file_name": file.filename,
+            "total_records": len(bulk_results),
+            "high_risk_count": high_count,
+            "medium_risk_count": med_count,
+            "low_risk_count": low_count,
+            "average_churn_probability": round(avg_prob, 4),
+        },
+        user_id=user_id,
+    )
 
     return BulkPredictionResponse(
         total_records=len(bulk_results),

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from app.ml.predictor import ChurnPredictor
 from app.schemas.prediction import (
     AnalyticsDistributionResponse,
@@ -31,6 +31,7 @@ async def get_dashboard_summary():
     low_risk_est = cm.get("tn", 0) + cm.get("fn", 0)
     med_risk_est = max(0, total_customers - (high_risk_est + low_risk_est))
 
+    dash_charts = repo.get_dashboard_analytics()
     return DashboardSummaryResponse(
         total_customers=total_customers,
         predicted_high_risk=high_risk_est,
@@ -38,6 +39,10 @@ async def get_dashboard_summary():
         predicted_low_risk=low_risk_est,
         historical_churn_rate=repo.historical_churn_rate,
         total_predictions_performed=repo.total_predictions_count(),
+        monthly_charges_comparison=dash_charts["monthly_charges_comparison"],
+        contract_analysis=dash_charts["contract_analysis"],
+        tenure_analysis=dash_charts["tenure_analysis"],
+        payment_method_analysis=dash_charts["payment_method_analysis"],
     )
 
 
@@ -90,39 +95,15 @@ async def get_risk_distribution():
     summary="Churn rate segmented by key business drivers",
 )
 async def get_churn_analytics():
-    return {
-        "by_contract": [
-            {"category": "Month-to-month", "churn_rate": 0.427, "count": 3875},
-            {"category": "One year", "churn_rate": 0.113, "count": 1473},
-            {"category": "Two year", "churn_rate": 0.028, "count": 1695},
-        ],
-        "by_internet": [
-            {"category": "Fiber optic", "churn_rate": 0.419, "count": 3096},
-            {"category": "DSL", "churn_rate": 0.190, "count": 2421},
-            {"category": "No Internet", "churn_rate": 0.074, "count": 1526},
-        ],
-        "by_payment": [
-            {"category": "Electronic check", "churn_rate": 0.453, "count": 2365},
-            {"category": "Mailed check", "churn_rate": 0.191, "count": 1612},
-            {"category": "Bank transfer", "churn_rate": 0.167, "count": 1544},
-            {"category": "Credit card", "churn_rate": 0.152, "count": 1522},
-        ],
-    }
+    return CustomerRepository.get().get_churn_analytics()
 
 
 @router.get(
     "/analytics/segments",
     summary="High-risk and low-risk customer segment definitions",
 )
-async def get_customer_segments():
-    return {
-        "high_risk_segments": [
-            {"segment": "Month-to-month + Fiber Optic", "churn_rate": 0.54, "recommendation": "Contract incentive & fiber price credit"},
-            {"segment": "New Subscribers (< 6 mos) + Electronic Check", "churn_rate": 0.51, "recommendation": "Onboarding check-in & auto-pay credit"},
-            {"segment": "No Tech Support + High Monthly Bill", "churn_rate": 0.47, "recommendation": "Free 3-month TechSupport trial"},
-        ],
-        "safe_segments": [
-            {"segment": "Two-Year Contract + Auto-pay", "churn_rate": 0.02, "recommendation": "Loyalty anniversary perk"},
-            {"segment": "Tenure > 48 months + Bundled Services", "churn_rate": 0.05, "recommendation": "Premium feature preview"},
-        ],
-    }
+async def get_customer_segments(
+    group_by: str = Query("contract", description="Grouping attribute (contract, tenure, internet_service, payment_method)"),
+):
+    group_val = group_by if isinstance(group_by, str) else "contract"
+    return CustomerRepository.get().get_customer_segments(group_by=group_val)

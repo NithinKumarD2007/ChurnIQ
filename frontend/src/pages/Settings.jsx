@@ -14,7 +14,8 @@ export default function Settings() {
   const { user, logout, requestPasswordReset, authConfigured } = useAuth();
 
   // Profile
-  const [displayName, setDisplayName] = useState(user?.full_name || '');
+  const fullName = user?.user_metadata?.full_name || user?.full_name || '';
+  const [displayName, setDisplayName] = useState(fullName);
   const [profileMsg, setProfileMsg] = useState('');
 
   // Password reset
@@ -101,7 +102,7 @@ export default function Settings() {
         <div className="kv-grid">
           <div className="kv-item">
             <span className="kv-label">Display Name</span>
-            <span className="kv-value">{user?.full_name || 'Preview User'}</span>
+            <span className="kv-value">{fullName || 'Preview User'}</span>
           </div>
           <div className="kv-item">
             <span className="kv-label">Email</span>

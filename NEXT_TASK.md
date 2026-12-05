@@ -1,19 +1,14 @@
-# NEXT_TASK: Phase 5 — Supabase Database & Auth Integration
+# NEXT_TASK: Live Cloud Deployment & Post-Deploy Verification
 
 ## Current Task
-Create the database schema, security policies, and authentication verification linking Supabase PostgreSQL and Supabase Auth with FastAPI and the React frontend.
+Commit and push the verified ChurnIQ repository, deploy the backend to Render and frontend to Vercel, and verify all live production workflows.
 
 ## Acceptance Criteria
-1. PostgreSQL Schema Migrations in `supabase/migrations/`:
-   - `001_initial_schema.sql`: Table definitions for `profiles`, `customers`, `predictions`, `prediction_items`, `model_registry`.
-   - `002_rls_policies.sql`: Row-Level Security policies allowing user-isolated predictions and public/role-based reads.
-2. Backend Supabase Integration:
-   - FastAPI dependency to verify incoming Bearer JWT tokens from Supabase Auth (`app/core/auth.py`).
-   - Secure database repository connecting through Supabase Python client or SQLAlchemy.
-3. Frontend Supabase Auth:
-   - Configure `@supabase/supabase-js` client in `frontend/src/services/supabaseClient.js`.
-   - Wire `authService.js` to real Supabase Auth methods (`signInWithPassword`, `signUp`, `resetPasswordForEmail`).
-   - Verify active session token forwarding in Axios request interceptor (`frontend/src/services/api.js`).
-4. Verification:
-   - Validate migration syntax.
-   - Run backend tests with mock and live auth headers.
+1. **Git Commit & Push**:
+   - Review `git status` and commit Phases 5–8 changes (confirming `.env` files are excluded).
+2. **Render + Vercel + Supabase Live Setup**:
+   - Deploy `render.yaml` backend service and configure `CORS_ORIGINS`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, and `DATABASE_URL`.
+   - Deploy `frontend/` to Vercel and configure `VITE_API_BASE_URL`, `VITE_SUPABASE_URL`, and `VITE_SUPABASE_ANON_KEY`.
+   - Add the live Vercel URL to Supabase Auth URL Configuration.
+3. **Live Production Verification**:
+   - Verify signup/login, dashboard KPIs, single & bulk CSV prediction, prediction history, logout/protected routes, and add live screenshots to `README.md`.

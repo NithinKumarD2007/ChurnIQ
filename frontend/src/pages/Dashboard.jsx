@@ -63,22 +63,27 @@ export default function Dashboard() {
 
   const hasRecords =
     summary &&
-    ((summary.total_customers ?? 0) > 0 || (summary.total_predictions ?? 0) > 0);
+    ((summary.total_customers ?? 0) > 0 ||
+      (summary.total_predictions_performed ?? summary.total_predictions ?? 0) > 0);
 
-  const churnPieData = churnDist
-    ? [
-        { name: 'Churned', value: churnDist.churned ?? 0, color: CHART_COLORS.churned },
-        { name: 'Retained', value: churnDist.retained ?? 0, color: CHART_COLORS.retained },
-      ]
-    : [];
+  const churnPieData = Array.isArray(churnDist?.data)
+    ? churnDist.data
+    : churnDist
+      ? [
+          { name: 'Churned', value: churnDist.churned ?? 0, color: CHART_COLORS.churned },
+          { name: 'Retained', value: churnDist.retained ?? 0, color: CHART_COLORS.retained },
+        ]
+      : [];
 
-  const riskPieData = riskDist
-    ? [
-        { name: 'High Risk', value: riskDist.high ?? 0, color: CHART_COLORS.churned },
-        { name: 'Medium Risk', value: riskDist.medium ?? 0, color: CHART_COLORS.medium },
-        { name: 'Low Risk', value: riskDist.low ?? 0, color: CHART_COLORS.retained },
-      ]
-    : [];
+  const riskPieData = Array.isArray(riskDist?.data)
+    ? riskDist.data
+    : riskDist
+      ? [
+          { name: 'High Risk', value: riskDist.high ?? 0, color: CHART_COLORS.churned },
+          { name: 'Medium Risk', value: riskDist.medium ?? 0, color: CHART_COLORS.medium },
+          { name: 'Low Risk', value: riskDist.low ?? 0, color: CHART_COLORS.retained },
+        ]
+      : [];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -156,21 +161,21 @@ export default function Dashboard() {
         />
         <StatCard
           label="Predicted High-Risk"
-          value={summary ? formatNumber(summary.high_risk_customers) : '—'}
+          value={summary ? formatNumber(summary.predicted_high_risk ?? summary.high_risk_customers) : '—'}
           meta="Model output (probability ≥ 0.70)"
           icon={ShieldAlert}
           badge={<StatusBadge variant="danger">High</StatusBadge>}
         />
         <StatCard
           label="Predicted Medium-Risk"
-          value={summary ? formatNumber(summary.medium_risk_customers) : '—'}
+          value={summary ? formatNumber(summary.predicted_medium_risk ?? summary.medium_risk_customers) : '—'}
           meta="Model output (0.40 – 0.69)"
           icon={AlertTriangle}
           badge={<StatusBadge variant="warning">Medium</StatusBadge>}
         />
         <StatCard
           label="Predicted Low-Risk"
-          value={summary ? formatNumber(summary.low_risk_customers) : '—'}
+          value={summary ? formatNumber(summary.predicted_low_risk ?? summary.low_risk_customers) : '—'}
           meta="Model output (probability < 0.40)"
           icon={CheckCircle2}
           badge={<StatusBadge variant="success">Low</StatusBadge>}
@@ -183,7 +188,7 @@ export default function Dashboard() {
         />
         <StatCard
           label="Total Predictions Performed"
-          value={summary ? formatNumber(summary.total_predictions) : '—'}
+          value={summary ? formatNumber(summary.total_predictions_performed ?? summary.total_predictions) : '—'}
           meta="Individual + bulk scoring runs"
           icon={Activity}
         />

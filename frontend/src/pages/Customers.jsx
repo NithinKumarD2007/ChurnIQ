@@ -86,12 +86,19 @@ export default function Customers() {
   }
 
   const columns = [
-    { key: 'customer_id', label: 'Customer ID' },
+    {
+      key: 'customerID',
+      label: 'Customer ID',
+      render: (row) => row.customer_id || row.customerID || '—',
+    },
     { key: 'gender', label: 'Gender' },
     {
-      key: 'senior_citizen',
+      key: 'SeniorCitizen',
       label: 'Senior Citizen',
-      render: (row) => (row.senior_citizen ? 'Yes' : 'No'),
+      render: (row) => {
+        const val = row.senior_citizen ?? row.SeniorCitizen;
+        return val === true || val === 1 || String(val).toLowerCase() === 'yes' ? 'Yes' : 'No';
+      },
     },
     {
       key: 'tenure',
@@ -99,29 +106,37 @@ export default function Customers() {
       sortable: true,
       render: (row) => `${row.tenure ?? 0} mo`,
     },
-    { key: 'contract', label: 'Contract Type' },
+    {
+      key: 'Contract',
+      label: 'Contract Type',
+      render: (row) => row.contract || row.Contract || '—',
+    },
     {
       key: 'monthly_charges',
       label: 'Monthly Charges',
       sortable: true,
-      render: (row) => formatCurrency(row.monthly_charges),
+      render: (row) => formatCurrency(row.monthly_charges ?? row.MonthlyCharges),
     },
     {
       key: 'total_charges',
       label: 'Total Charges',
-      render: (row) => formatCurrency(row.total_charges),
+      render: (row) => formatCurrency(row.total_charges ?? row.TotalCharges),
     },
-    { key: 'internet_service', label: 'Internet Service' },
     {
-      key: 'historical_churn_label',
+      key: 'InternetService',
+      label: 'Internet Service',
+      render: (row) => row.internet_service || row.InternetService || '—',
+    },
+    {
+      key: 'Churn',
       label: 'Churn Status',
       render: (row) => {
-        if (row.historical_churn_label === null || row.historical_churn_label === undefined) {
+        const label = row.historical_churn_label ?? row.Churn;
+        if (label === null || label === undefined) {
           return <StatusBadge variant="neutral">Unlabeled</StatusBadge>;
         }
         const churned =
-          row.historical_churn_label === true ||
-          String(row.historical_churn_label).toLowerCase() === 'yes';
+          label === true || String(label).toLowerCase() === 'yes';
         return (
           <StatusBadge variant={churned ? 'danger' : 'success'}>
             {churned ? 'Churned' : 'Retained'}
@@ -130,33 +145,38 @@ export default function Customers() {
       },
     },
     {
-      key: 'predicted_risk',
+      key: 'risk_level',
       label: 'Predicted Risk',
-      render: (row) =>
-        row.predicted_risk ? (
-          <StatusBadge variant={getRiskVariant(row.predicted_risk)}>
-            {row.predicted_risk}
+      render: (row) => {
+        const risk = row.predicted_risk || row.risk_level;
+        return risk ? (
+          <StatusBadge variant={getRiskVariant(risk)}>
+            {risk}
           </StatusBadge>
         ) : (
           <StatusBadge variant="neutral">Not Scored</StatusBadge>
-        ),
+        );
+      },
     },
     {
       key: 'actions',
       label: 'Details',
-      render: (row) => (
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={(e) => {
-            e.stopPropagation();
-            navigate(`/customers/${encodeURIComponent(row.customer_id)}`);
-          }}
-        >
-          <Eye size={14} />
-          <span>View</span>
-        </button>
-      ),
+      render: (row) => {
+        const id = row.customer_id || row.customerID;
+        return (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              navigate(`/customers/${encodeURIComponent(id)}`);
+            }}
+          >
+            <Eye size={14} />
+            <span>View</span>
+          </button>
+        );
+      },
     },
   ];
 

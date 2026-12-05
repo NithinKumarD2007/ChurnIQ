@@ -1,10 +1,11 @@
-"""FastAPI routes for customer directory, profiles, and prediction history."""
+"""FastAPI routes for customer directory, profiles, and prediction history with Auth."""
 
 from __future__ import annotations
 
 from typing import List, Optional
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from app.core.auth import AuthUser, get_current_user_optional, get_current_user_required
 from app.schemas.prediction import (
     CustomerDetailResponse,
     CustomerSummary,
@@ -25,12 +26,16 @@ async def list_customers(
     page_size: int = Query(10, ge=1, le=100, description="Items per page"),
     search: Optional[str] = Query(None, description="Search by Customer ID"),
     churn: Optional[str] = Query(None, description="Filter by churn status (Yes/No)"),
+    churn_status: Optional[str] = Query(None, description="Alias for churn status filter"),
     contract: Optional[str] = Query(None, description="Filter by Contract type"),
+    sort_by: Optional[str] = Query(None, description="Sort column (tenure, monthly_charges, total_charges)"),
+    sort_order: str = Query("desc", description="Sort order (asc/desc)"),
 ):
-    # Normalize potential FastAPI Query default objects when called directly
     search_val = search if isinstance(search, str) else None
-    churn_val = churn if isinstance(churn, str) else None
+    churn_val = churn if isinstance(churn, str) else (churn_status if isinstance(churn_status, str) else None)
     contract_val = contract if isinstance(contract, str) else None
+    sort_by_val = sort_by if isinstance(sort_by, str) else None
+    sort_order_val = sort_order if isinstance(sort_order, str) else "desc"
 
     repo = CustomerRepository.get()
     result = repo.list_customers(
@@ -39,6 +44,8 @@ async def list_customers(
         search=search_val,
         churn_filter=churn_val,
         contract_filter=contract_val,
+        sort_by=sort_by_val,
+        sort_order=sort_order_val,
     )
     return PaginatedCustomersResponse(
         total=result["total"],
@@ -103,7 +110,10 @@ async def get_customer(customer_id: str):
     "/customers/{customer_id}/predictions",
     summary="Get prediction records for a specific customer",
 )
-async def get_customer_predictions(customer_id: str):
+async def get_customer_predictions(
+    customer_id: str,
+    current_user: Optional[AuthUser] = Depends(get_current_user_optional),
+):
     repo = CustomerRepository.get()
     record = repo.get_customer(customer_id)
     if not record:
@@ -111,13 +121,51 @@ async def get_customer_predictions(customer_id: str):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Customer '{customer_id}' not found.",
         )
-    return []
+    user_id = current_user.id if isinstance(current_user, AuthUser) else None
+    return repo.get_customer_predictions(customer_id, user_id=user_id)
 
 
 @router.get(
     "/predictions",
-    summary="List past prediction audit logs",
+    summary="List past prediction audit logs (isolated by user when authenticated)",
 )
-async def list_predictions(limit: int = Query(50, ge=1, le=500)):
+async def list_predictions(
+    limit: int = Query(50, ge=1, le=500),
+    current_user: Optional[AuthUser] = Depends(get_current_user_optional),
+):
     repo = CustomerRepository.get()
-    return repo.get_prediction_history(limit=limit)
+    user_id = current_user.id if isinstance(current_user, AuthUser) else None
+    limit_val = limit if isinstance(limit, int) else 50
+    return repo.get_prediction_history(user_id=user_id, limit=limit_val)
+
+
+@router.get(
+    "/predictions/{prediction_id}",
+    summary="Get a single prediction audit record",
+)
+async def get_prediction_detail(
+    prediction_id: str,
+    current_user: Optional[AuthUser] = Depends(get_current_user_optional),
+):
+    repo = CustomerRepository.get()
+    user_id = current_user.id if isinstance(current_user, AuthUser) else None
+    record = repo.get_prediction_by_id(prediction_id, user_id=user_id)
+    if not record:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Prediction '{prediction_id}' not found.",
+        )
+    return record
+
+
+@router.get(
+    "/auth/me",
+    summary="Get currently authenticated Supabase profile",
+)
+async def get_my_profile(current_user: AuthUser = Depends(get_current_user_required)):
+    return {
+        "id": current_user.id,
+        "email": current_user.email,
+        "role": current_user.role,
+        "user_metadata": current_user.user_metadata,
+    }

@@ -133,17 +133,29 @@ export default function ModelInsights() {
 
   useEffect(() => { loadData(); }, [loadData]);
 
-  const featureImportanceData =
-    features?.importance?.slice(0, 15).map((f) => ({
-      feature: f.feature,
-      importance: f.importance,
-    })) || [];
+  const featureList = Array.isArray(features) ? features : features?.importance || [];
+  const featureImportanceData = featureList.slice(0, 15).map((f) => ({
+    feature: f.feature,
+    importance: f.importance,
+  }));
+
+  const selectedModel = metrics?.selected_model || (metrics
+    ? {
+        model_name: metrics.model_name || info?.algorithm || 'Random Forest',
+        accuracy: metrics.accuracy,
+        precision: metrics.precision,
+        recall: metrics.recall,
+        f1: metrics.f1_score ?? metrics.f1,
+        roc_auc: metrics.roc_auc,
+        confusion_matrix: metrics.confusion_matrix,
+      }
+    : null);
 
   const comparisonData =
     metrics?.model_comparison?.map((m) => ({
       model: m.model_name,
       roc_auc: m.roc_auc,
-      f1: m.f1,
+      f1: m.f1 ?? m.f1_score,
       recall: m.recall,
       precision: m.precision,
     })) || [];
@@ -201,42 +213,46 @@ export default function ModelInsights() {
                   <MetricRow label="Classification Threshold" value={info.threshold ?? '0.50'} />
                   <MetricRow
                     label="Training Date"
-                    value={info.training_date ? new Date(info.training_date).toLocaleDateString() : '—'}
+                    value={
+                      info.training_date || info.trained_at
+                        ? new Date(info.training_date || info.trained_at).toLocaleDateString()
+                        : '—'
+                    }
                   />
                 </div>
               </Card>
 
               {/* Primary Model Metrics */}
-              {metrics?.selected_model && (
+              {selectedModel && (
                 <Card
                   title="Selected Model Evaluation"
                   subtitle="Computed on stratified hold-out test set — not training data"
-                  action={<StatusBadge variant="primary">{metrics.selected_model.model_name}</StatusBadge>}
+                  action={<StatusBadge variant="primary">{selectedModel.model_name}</StatusBadge>}
                 >
                   <div>
                     <MetricRow
                       label="Accuracy"
-                      value={formatPercent(metrics.selected_model.accuracy)}
+                      value={formatPercent(selectedModel.accuracy)}
                       description="Overall fraction of correct classifications"
                     />
                     <MetricRow
                       label="Precision (Churn)"
-                      value={formatPercent(metrics.selected_model.precision)}
+                      value={formatPercent(selectedModel.precision)}
                       description="Of all predicted churners, fraction that actually churned"
                     />
                     <MetricRow
                       label="Recall (Churn)"
-                      value={formatPercent(metrics.selected_model.recall)}
+                      value={formatPercent(selectedModel.recall)}
                       description="Of all actual churners, fraction the model caught"
                     />
                     <MetricRow
                       label="F1-Score"
-                      value={formatPercent(metrics.selected_model.f1)}
+                      value={formatPercent(selectedModel.f1)}
                       description="Harmonic mean of Precision and Recall"
                     />
                     <MetricRow
                       label="ROC-AUC"
-                      value={formatPercent(metrics.selected_model.roc_auc)}
+                      value={formatPercent(selectedModel.roc_auc)}
                       description="Area under the ROC curve — higher is better"
                     />
                   </div>
@@ -246,12 +262,12 @@ export default function ModelInsights() {
           )}
 
           {/* Confusion Matrix */}
-          {metrics?.selected_model?.confusion_matrix && (
+          {selectedModel?.confusion_matrix && (
             <Card
               title="Confusion Matrix"
               subtitle="Actual vs predicted classifications on the hold-out test set"
             >
-              <ConfusionMatrix matrix={metrics.selected_model.confusion_matrix} />
+              <ConfusionMatrix matrix={selectedModel.confusion_matrix} />
             </Card>
           )}
 
@@ -282,7 +298,7 @@ export default function ModelInsights() {
                         <td>{formatPercent(m.recall)}</td>
                         <td>{formatPercent(m.precision)}</td>
                         <td>
-                          {m.model === metrics?.selected_model?.model_name ? (
+                          {m.model === selectedModel?.model_name ? (
                             <StatusBadge variant="success">Selected</StatusBadge>
                           ) : (
                             <StatusBadge variant="neutral">Candidate</StatusBadge>

@@ -43,6 +43,9 @@ pnpm-debug.log*
 *.onnx
 backend/artifacts/*
 !backend/artifacts/.gitkeep
+!backend/artifacts/churn_pipeline_v1.joblib
+!backend/artifacts/churn_metadata_v1.json
+!backend/artifacts/telco_churn_processed.csv
 
 # IDE & OS
 .vscode/

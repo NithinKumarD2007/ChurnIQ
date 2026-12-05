@@ -14,12 +14,27 @@ import types
 from pathlib import Path
 from typing import Any
 
-# Ensure Windows Application Control does not block _hist_gradient_boosting DLLs during unpickling
+# Ensure Windows Application Control does not block unused boosting/arrow DLLs during unpickling
 hgb = types.ModuleType("sklearn.ensemble._hist_gradient_boosting.gradient_boosting")
 hgb.HistGradientBoostingClassifier = None
 hgb.HistGradientBoostingRegressor = None
 sys.modules.setdefault("sklearn.ensemble._hist_gradient_boosting", types.ModuleType("sklearn.ensemble._hist_gradient_boosting"))
 sys.modules.setdefault("sklearn.ensemble._hist_gradient_boosting.gradient_boosting", hgb)
+
+gb_ext = types.ModuleType("sklearn.ensemble._gradient_boosting")
+gb_ext._random_sample_mask = None
+gb_ext.predict_stage = None
+gb_ext.predict_stages = None
+sys.modules.setdefault("sklearn.ensemble._gradient_boosting", gb_ext)
+
+if "pyarrow" not in sys.modules:
+    _pa = types.ModuleType("pyarrow")
+    _pa.__version__ = "0.0.0"
+    _pa.Table = type("_DummyTable", (), {})
+    _pa.RecordBatch = type("_DummyRecordBatch", (), {})
+    _pa.Array = type("_DummyArray", (), {})
+    _pa.ChunkedArray = type("_DummyChunkedArray", (), {})
+    sys.modules["pyarrow"] = _pa
 
 import joblib
 import numpy as np
@@ -234,20 +249,42 @@ class ChurnPredictor:
         if not self.is_ready:
             return {"status": "not_ready", "message": "Model artifact not found. Run training/train.py."}
         m = self._metadata
+        dataset = m.get("dataset", {})
+        features_meta = m.get("features", {})
+        num_features = len(features_meta.get("numeric", [])) + len(features_meta.get("categorical", []))
         return {
             "status": "ready",
             "model_name": m.get("model_name"),
             "version": m.get("version"),
             "trained_at": m.get("trained_at"),
             "algorithm": m.get("algorithm") or m.get("hyperparameters", {}).get("algorithm", "Random Forest"),
-            "dataset": m.get("dataset", {}),
+            "dataset": dataset,
             "hyperparameters": m.get("hyperparameters", {}),
+            "training_dataset": dataset.get("source"),
+            "training_records": dataset.get("train_rows"),
+            "num_features": num_features or len(ALL_FEATURES),
+            "threshold": 0.50,
         }
 
     def get_metrics(self) -> dict:
         if not self.is_ready:
             return {}
-        return self._metadata.get("test_metrics", {})
+        metrics = dict(self._metadata.get("test_metrics", {}))
+        candidates = self._metadata.get("candidates_comparison", {})
+        comparison = []
+        for name, data in candidates.items():
+            tm = data.get("test_metrics", {})
+            comparison.append({
+                "model_name": name,
+                "roc_auc": tm.get("roc_auc", 0.0),
+                "f1": tm.get("f1_score", 0.0),
+                "recall": tm.get("recall", 0.0),
+                "precision": tm.get("precision", 0.0),
+                "accuracy": tm.get("accuracy", 0.0),
+            })
+        metrics["model_name"] = self._metadata.get("algorithm", "Random Forest")
+        metrics["model_comparison"] = comparison
+        return metrics
 
     def get_features(self) -> list[dict]:
         if not self.is_ready:

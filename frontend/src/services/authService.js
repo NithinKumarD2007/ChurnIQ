@@ -1,43 +1,68 @@
-import { apiClient } from './api';
+import { apiClient, registerAccessTokenProvider } from './api';
+import { isSupabaseConfigured, supabase } from './supabaseClient';
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || '';
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+export { isSupabaseConfigured };
 
-export function isSupabaseConfigured() {
-  return (
-    Boolean(SUPABASE_URL) &&
-    Boolean(SUPABASE_ANON_KEY) &&
-    !SUPABASE_URL.includes('your-project') &&
-    !SUPABASE_ANON_KEY.includes('your-supabase')
-  );
-}
+// Register Supabase JWT access token with Axios API client for authenticated requests
+registerAccessTokenProvider(async () => {
+  if (!supabase) return null;
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token || null;
+});
 
 export async function signInWithEmail({ email, password }) {
-  if (!isSupabaseConfigured()) {
+  if (!isSupabaseConfigured() || !supabase) {
     throw new Error(
-      'Supabase Auth is not configured yet. Authentication will be activated in Phase 5.'
+      'Supabase Auth is not configured. Provide VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
     );
   }
-  // Phase 5 will wire @supabase/supabase-js signInWithPassword here.
-  throw new Error('Supabase client binding pending Phase 5.');
+  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  if (error) throw error;
+  return data;
 }
 
 export async function signUpWithEmail({ fullName, email, password }) {
-  if (!isSupabaseConfigured()) {
+  if (!isSupabaseConfigured() || !supabase) {
     throw new Error(
-      'Supabase Auth is not configured yet. Account registration will be activated in Phase 5.'
+      'Supabase Auth is not configured. Provide VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
     );
   }
-  throw new Error('Supabase client binding pending Phase 5.');
+  const { data, error } = await supabase.auth.signUp({
+    email,
+    password,
+    options: {
+      data: {
+        full_name: fullName,
+      },
+    },
+  });
+  if (error) throw error;
+  return data;
 }
 
 export async function sendPasswordReset({ email }) {
-  if (!isSupabaseConfigured()) {
+  if (!isSupabaseConfigured() || !supabase) {
     throw new Error(
-      'Supabase Auth is not configured yet. Password reset emails will be activated in Phase 5.'
+      'Supabase Auth is not configured. Provide VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
     );
   }
-  throw new Error('Supabase client binding pending Phase 5.');
+  const { data, error } = await supabase.auth.resetPasswordForEmail(email, {
+    redirectTo: `${window.location.origin}/login`,
+  });
+  if (error) throw error;
+  return data;
+}
+
+export async function signOut() {
+  if (supabase) {
+    await supabase.auth.signOut();
+  }
+}
+
+export async function getSession() {
+  if (!supabase) return null;
+  const { data } = await supabase.auth.getSession();
+  return data.session;
 }
 
 export async function fetchCurrentUserProfile() {

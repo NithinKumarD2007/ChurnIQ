@@ -14,7 +14,12 @@ from app.api.routes.analytics import (
     get_churn_analytics,
     get_customer_segments,
 )
-from app.api.routes.customers import list_customers, get_customer
+from app.api.routes.customers import (
+    list_customers,
+    get_customer,
+    get_customer_predictions,
+    get_prediction_detail,
+)
 from app.api.routes.predict import predict_single, predict_bulk
 from app.schemas.prediction import CustomerFeatures
 from fastapi import UploadFile
@@ -107,5 +112,87 @@ def test_analytics_endpoints():
     assert len(dist.data) == 2
     risk_dist = run_coro(get_risk_distribution())
     assert len(risk_dist.data) == 3
-    segments = run_coro(get_customer_segments())
+
+    dash = run_coro(get_dashboard_summary())
+    assert len(dash.monthly_charges_comparison) == 2
+    assert len(dash.contract_analysis) == 3
+    assert len(dash.tenure_analysis) == 4
+    assert len(dash.payment_method_analysis) == 4
+
+    churn_analytics = run_coro(get_churn_analytics())
+    assert len(churn_analytics["churn_by_contract"]) == 3
+    assert len(churn_analytics["churn_by_tenure_group"]) == 4
+    assert len(churn_analytics["churn_by_internet_service"]) == 3
+
+    segments = run_coro(get_customer_segments(group_by="contract"))
     assert len(segments["high_risk_segments"]) > 0
+    assert len(segments["groups"]) == 3
+
+
+def test_customer_predictions_and_detail_endpoints():
+    resp = run_coro(list_customers(page=1, page_size=1, sort_by="tenure", sort_order="desc"))
+    cid = resp.items[0].customerID
+    payload = CustomerFeatures(
+        customer_id=cid,
+        tenure=12,
+        MonthlyCharges=75.0,
+        TotalCharges=900.0,
+        gender="Female",
+        SeniorCitizen="No",
+        Partner="Yes",
+        Dependents="No",
+        PhoneService="Yes",
+        MultipleLines="No",
+        InternetService="Fiber optic",
+        OnlineSecurity="No",
+        OnlineBackup="Yes",
+        DeviceProtection="No",
+        TechSupport="No",
+        StreamingTV="Yes",
+        StreamingMovies="No",
+        Contract="Month-to-month",
+        PaperlessBilling="Yes",
+        PaymentMethod="Electronic check",
+    )
+    run_coro(predict_single(payload))
+    preds = run_coro(get_customer_predictions(cid))
+    assert len(preds) >= 1
+    assert preds[0]["customer_id"] == cid
+
+    detail = run_coro(get_prediction_detail(preds[0]["id"]))
+    assert detail["id"] == preds[0]["id"]
+
+
+def test_bulk_csv_validation_and_prediction():
+    from fastapi import HTTPException
+
+    class _MockUpload:
+        def __init__(self, filename: str, data: bytes):
+            self.filename = filename
+            self._data = data
+
+        async def read(self) -> bytes:
+            return self._data
+
+    sample_csv = (
+        "customerID,gender,SeniorCitizen,Partner,Dependents,tenure,PhoneService,MultipleLines,"
+        "InternetService,OnlineSecurity,OnlineBackup,DeviceProtection,TechSupport,StreamingTV,"
+        "StreamingMovies,Contract,PaperlessBilling,PaymentMethod,MonthlyCharges,TotalCharges\n"
+        "CUST-1001,Female,0,Yes,No,6,Yes,No,Fiber optic,No,No,No,No,Yes,Yes,Month-to-month,Yes,Electronic check,89.10,534.60\n"
+        "CUST-1002,Male,1,Yes,Yes,48,Yes,Yes,DSL,Yes,Yes,Yes,Yes,No,No,Two year,No,Bank transfer (automatic),64.50,3096.00\n"
+    )
+    upload = _MockUpload("sample.csv", sample_csv.encode("utf-8"))
+    resp = run_coro(predict_bulk(upload))
+    assert resp.total_records == 2
+    assert len(resp.results) == 2
+
+    bad_csv = "customerID,gender\nCUST-1,Male\n"
+    bad_upload = _MockUpload("bad.csv", bad_csv.encode("utf-8"))
+    with pytest.raises(HTTPException) as exc_info:
+        run_coro(predict_bulk(bad_upload))
+    assert exc_info.value.status_code == 400
+
+    wrong_ext = _MockUpload("notes.txt", b"hello")
+    with pytest.raises(HTTPException) as exc_ext:
+        run_coro(predict_bulk(wrong_ext))
+    assert exc_ext.value.status_code == 400

@@ -53,24 +53,24 @@ export default function Prediction() {
       const payload = {
         customer_id: form.customerID.trim() || undefined,
         gender: form.gender,
-        senior_citizen: form.SeniorCitizen ? 1 : 0,
-        partner: form.Partner,
-        dependents: form.Dependents,
+        SeniorCitizen: form.SeniorCitizen ? 'Yes' : 'No',
+        Partner: form.Partner,
+        Dependents: form.Dependents,
         tenure: Number(form.tenure),
-        phone_service: form.PhoneService,
-        multiple_lines: form.MultipleLines,
-        internet_service: form.InternetService,
-        online_security: form.OnlineSecurity,
-        online_backup: form.OnlineBackup,
-        device_protection: form.DeviceProtection,
-        tech_support: form.TechSupport,
-        streaming_tv: form.StreamingTV,
-        streaming_movies: form.StreamingMovies,
-        contract: form.Contract,
-        paperless_billing: form.PaperlessBilling,
-        payment_method: form.PaymentMethod,
-        monthly_charges: Number(form.MonthlyCharges),
-        total_charges: Number(form.TotalCharges),
+        PhoneService: form.PhoneService,
+        MultipleLines: form.MultipleLines,
+        InternetService: form.InternetService,
+        OnlineSecurity: form.OnlineSecurity,
+        OnlineBackup: form.OnlineBackup,
+        DeviceProtection: form.DeviceProtection,
+        TechSupport: form.TechSupport,
+        StreamingTV: form.StreamingTV,
+        StreamingMovies: form.StreamingMovies,
+        Contract: form.Contract,
+        PaperlessBilling: form.PaperlessBilling,
+        PaymentMethod: form.PaymentMethod,
+        MonthlyCharges: Number(form.MonthlyCharges),
+        TotalCharges: Number(form.TotalCharges),
       };
       const prediction = await predictSingleCustomer(payload);
       setResult(prediction);
@@ -83,8 +83,10 @@ export default function Prediction() {
   }
 
   const probability = result?.churn_probability ?? 0;
-  const riskCategory = result?.risk_category;
+  const riskCategory = result?.risk_level || result?.risk_category;
   const riskColor = RISK_COLORS[riskCategory] || '#0F766E';
+  const riskFactors = result?.top_risk_factors || result?.contributing_features || [];
+  const retentionActions = result?.retention_recommendations || result?.retention_actions || [];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -417,33 +419,35 @@ export default function Prediction() {
               </div>
             </div>
 
-            {Array.isArray(result.contributing_features) &&
-              result.contributing_features.length > 0 && (
-                <div>
-                  <h3 className="card-title" style={{ marginBottom: 8 }}>
-                    Top Contributing Factors
-                  </h3>
-                  <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--color-text-secondary)' }}>
-                    {result.contributing_features.map((item, idx) => (
-                      <li key={idx}>{item.feature || item}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+            {Array.isArray(riskFactors) && riskFactors.length > 0 && (
+              <div>
+                <h3 className="card-title" style={{ marginBottom: 8 }}>
+                  Top Contributing Factors
+                </h3>
+                <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--color-text-secondary)' }}>
+                  {riskFactors.map((item, idx) => (
+                    <li key={idx}>
+                      {typeof item === 'string'
+                        ? item
+                        : `${item.factor}${item.description ? ` — ${item.description}` : ''}`}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
-            {Array.isArray(result.retention_actions) &&
-              result.retention_actions.length > 0 && (
-                <div>
-                  <h3 className="card-title" style={{ marginBottom: 8 }}>
-                    Suggested Retention Actions
-                  </h3>
-                  <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--color-text-secondary)' }}>
-                    {result.retention_actions.map((action, idx) => (
-                      <li key={idx}>{action}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+            {Array.isArray(retentionActions) && retentionActions.length > 0 && (
+              <div>
+                <h3 className="card-title" style={{ marginBottom: 8 }}>
+                  Suggested Retention Actions
+                </h3>
+                <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--color-text-secondary)' }}>
+                  {retentionActions.map((action, idx) => (
+                    <li key={idx}>{action}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <div className="notice-banner info">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

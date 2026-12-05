@@ -16,6 +16,7 @@ class RiskLevel(str, Enum):
 # ── Prediction Input & Output ───────────────────────────────────────────────
 class CustomerFeatures(BaseModel):
     """Input features for a single customer churn prediction."""
+    customer_id: Optional[str] = Field(None, description="Optional customer reference ID")
     tenure: int = Field(..., ge=0, le=120, description="Months as customer")
     MonthlyCharges: float = Field(..., ge=0, le=250, description="Monthly charge in USD")
     TotalCharges: float = Field(..., ge=0, description="Total charges to date in USD")
@@ -112,6 +113,7 @@ class CustomerSummary(BaseModel):
     Contract: str
     MonthlyCharges: float
     TotalCharges: float
+    InternetService: Optional[str] = None
     Churn: Optional[str] = None
     risk_level: Optional[RiskLevel] = None
     churn_probability: Optional[float] = None
@@ -141,6 +143,10 @@ class DashboardSummaryResponse(BaseModel):
     predicted_low_risk: int
     historical_churn_rate: float
     total_predictions_performed: int
+    monthly_charges_comparison: List[Dict[str, Any]] = Field(default_factory=list)
+    contract_analysis: List[Dict[str, Any]] = Field(default_factory=list)
+    tenure_analysis: List[Dict[str, Any]] = Field(default_factory=list)
+    payment_method_analysis: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class DistributionItem(BaseModel):
@@ -164,6 +170,10 @@ class ModelInfoResponse(BaseModel):
     trained_at: Optional[str] = None
     dataset: Optional[Dict[str, Any]] = None
     hyperparameters: Optional[Dict[str, Any]] = None
+    training_dataset: Optional[str] = None
+    training_records: Optional[int] = None
+    num_features: Optional[int] = None
+    threshold: Optional[float] = None
 
 
 class ModelMetricsResponse(BaseModel):
@@ -176,6 +186,8 @@ class ModelMetricsResponse(BaseModel):
     classification_report: Dict[str, Any]
     test_set_size: int
     churn_rate_test: float
+    model_name: Optional[str] = None
+    model_comparison: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class FeatureImportanceItem(BaseModel):

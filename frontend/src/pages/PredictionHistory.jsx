@@ -45,8 +45,9 @@ export default function PredictionHistory() {
         page,
         page_size: PAGE_SIZE,
       });
-      setRows(response.items || []);
-      setTotalItems(response.total ?? 0);
+      const items = Array.isArray(response) ? response : (response.items || []);
+      setRows(items);
+      setTotalItems(Array.isArray(response) ? items.length : (response.total ?? items.length));
     } catch (err) {
       setRows([]);
       setTotalItems(0);
@@ -101,16 +102,16 @@ export default function PredictionHistory() {
     {
       key: 'risk_category',
       label: 'Risk',
-      render: (row) =>
-        row.risk_category ? (
-          <StatusBadge variant={getRiskVariant(row.risk_category)}>{row.risk_category}</StatusBadge>
-        ) : '—',
+      render: (row) => {
+        const risk = row.risk_category || row.risk_level;
+        return risk ? <StatusBadge variant={getRiskVariant(risk)}>{risk}</StatusBadge> : '—';
+      },
     },
     {
       key: 'prediction_source',
       label: 'Source',
       render: (row) => (
-        <StatusBadge variant="neutral">{row.prediction_source || '—'}</StatusBadge>
+        <StatusBadge variant="neutral">{row.prediction_source || row.prediction_type || 'single'}</StatusBadge>
       ),
     },
     {

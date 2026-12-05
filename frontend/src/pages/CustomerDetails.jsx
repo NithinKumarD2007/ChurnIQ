@@ -47,7 +47,37 @@ export default function CustomerDetails() {
         getCustomerDetails(customerId),
         getCustomerPredictions(customerId),
       ]);
-      setCustomer(detailRes);
+      const normalized = detailRes?.profile
+        ? {
+            customer_id: detailRes.customerID || detailRes.profile.customerID,
+            gender: detailRes.profile.gender,
+            senior_citizen:
+              detailRes.profile.SeniorCitizen === 'Yes' || detailRes.profile.SeniorCitizen === true,
+            partner: detailRes.profile.Partner,
+            dependents: detailRes.profile.Dependents,
+            tenure: detailRes.profile.tenure,
+            phone_service: detailRes.services?.PhoneService,
+            multiple_lines: detailRes.services?.MultipleLines,
+            internet_service: detailRes.services?.InternetService,
+            online_security: detailRes.services?.OnlineSecurity,
+            online_backup: detailRes.services?.OnlineBackup,
+            device_protection: detailRes.services?.DeviceProtection,
+            tech_support: detailRes.services?.TechSupport,
+            streaming_tv: detailRes.services?.StreamingTV,
+            streaming_movies: detailRes.services?.StreamingMovies,
+            contract: detailRes.billing?.Contract,
+            paperless_billing: detailRes.billing?.PaperlessBilling,
+            payment_method: detailRes.billing?.PaymentMethod,
+            monthly_charges: detailRes.billing?.MonthlyCharges,
+            total_charges: detailRes.billing?.TotalCharges,
+            historical_churn_label:
+              detailRes.profile.Churn === undefined
+                ? null
+                : detailRes.profile.Churn === 'Yes' || detailRes.profile.Churn === true,
+            latest_prediction: detailRes.latest_prediction,
+          }
+        : detailRes;
+      setCustomer(normalized);
       setPredictions(predRes?.items || predRes || []);
     } catch (err) {
       setCustomer(null);
@@ -79,13 +109,20 @@ export default function CustomerDetails() {
     {
       key: 'risk_category',
       label: 'Risk Tier',
-      render: (row) => (
-        <StatusBadge variant={getRiskVariant(row.risk_category)}>
-          {row.risk_category}
-        </StatusBadge>
-      ),
+      render: (row) => {
+        const risk = row.risk_category || row.risk_level;
+        return (
+          <StatusBadge variant={getRiskVariant(risk)}>
+            {risk}
+          </StatusBadge>
+        );
+      },
     },
-    { key: 'prediction_source', label: 'Source' },
+    {
+      key: 'prediction_source',
+      label: 'Source',
+      render: (row) => row.prediction_source || row.prediction_type || 'single',
+    },
     { key: 'model_version', label: 'Model Version' },
   ];
 

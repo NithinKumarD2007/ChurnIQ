@@ -32,7 +32,9 @@ export function extractApiError(error, fallbackMessage = 'Request failed.') {
     const status = error.response.status;
     const detail = error.response.data?.detail;
     if (status === 404) {
-      return 'Backend endpoint is not implemented yet (scheduled for Phase 4 API integration).';
+      return typeof detail === 'string' && detail.trim()
+        ? detail
+        : 'Requested resource was not found.';
     }
     if (typeof detail === 'string' && detail.trim()) {
       return detail;

@@ -114,14 +114,15 @@ export default function BulkAnalysis() {
   }
 
   // Filtered + sorted results for display
-  const allRows = results?.rows || [];
+  const allRows = results?.results || results?.rows || [];
   const filteredRows = allRows
     .filter((row) => {
       const matchSearch =
         !search.trim() ||
         String(row.customer_id || row.customerID || '').toLowerCase().includes(search.toLowerCase());
+      const riskVal = row.risk_category || row.risk_level || '';
       const matchRisk =
-        riskFilter === 'all' || (row.risk_category || '').toLowerCase() === riskFilter.toLowerCase();
+        riskFilter === 'all' || riskVal.toLowerCase() === riskFilter.toLowerCase();
       return matchSearch && matchRisk;
     })
     .sort((a, b) => {
@@ -155,46 +156,47 @@ export default function BulkAnalysis() {
       sortable: true,
       render: (row) => `${row.tenure ?? '—'} mo`,
     },
-    { key: 'contract', label: 'Contract' },
     {
-      key: 'monthly_charges',
+      key: 'Contract',
+      label: 'Contract',
+      render: (row) => row.contract || row.Contract || '—',
+    },
+    {
+      key: 'MonthlyCharges',
       label: 'Monthly Charges',
       sortable: true,
-      render: (row) => formatCurrency(row.monthly_charges),
+      render: (row) => formatCurrency(row.monthly_charges ?? row.MonthlyCharges),
     },
     {
       key: 'churn_probability',
       label: 'Churn Probability',
       sortable: true,
-      render: (row) => (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <div className="prob-bar-track" style={{ width: 60, flexShrink: 0 }}>
-            <div
-              className="prob-bar-fill"
-              style={{
-                width: `${Math.min(100, (row.churn_probability ?? 0) * 100)}%`,
-                backgroundColor:
-                  (row.risk_category || '').toLowerCase() === 'high'
-                    ? '#DC5555'
-                    : (row.risk_category || '').toLowerCase() === 'medium'
-                    ? '#D99A35'
-                    : '#269B70',
-              }}
-            />
+      render: (row) => {
+        const risk = (row.risk_category || row.risk_level || '').toLowerCase();
+        return (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div className="prob-bar-track" style={{ width: 60, flexShrink: 0 }}>
+              <div
+                className="prob-bar-fill"
+                style={{
+                  width: `${Math.min(100, (row.churn_probability ?? 0) * 100)}%`,
+                  backgroundColor:
+                    risk === 'high' ? '#DC5555' : risk === 'medium' ? '#D99A35' : '#269B70',
+                }}
+              />
+            </div>
+            <span>{formatPercent(row.churn_probability)}</span>
           </div>
-          <span>{formatPercent(row.churn_probability)}</span>
-        </div>
-      ),
+        );
+      },
     },
     {
-      key: 'risk_category',
+      key: 'risk_level',
       label: 'Risk',
-      render: (row) =>
-        row.risk_category ? (
-          <StatusBadge variant={getRiskVariant(row.risk_category)}>{row.risk_category}</StatusBadge>
-        ) : (
-          '—'
-        ),
+      render: (row) => {
+        const risk = row.risk_category || row.risk_level;
+        return risk ? <StatusBadge variant={getRiskVariant(risk)}>{risk}</StatusBadge> : '—';
+      },
     },
   ];
 
@@ -367,31 +369,31 @@ export default function BulkAnalysis() {
           <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(5, minmax(0,1fr))' }}>
             <StatCard
               label="Records Processed"
-              value={results.summary?.total_records ?? allRows.length}
+              value={results.total_records ?? results.summary?.total_records ?? allRows.length}
               meta="Successfully scored"
               icon={CheckCircle2}
             />
             <StatCard
               label="High Risk"
-              value={results.summary?.high_risk ?? allRows.filter((r) => r.risk_category === 'High').length}
+              value={results.high_risk_count ?? results.summary?.high_risk ?? allRows.filter((r) => (r.risk_category || r.risk_level) === 'High').length}
               meta="Probability ≥ 0.70"
               badge={<StatusBadge variant="danger">High</StatusBadge>}
             />
             <StatCard
               label="Medium Risk"
-              value={results.summary?.medium_risk ?? allRows.filter((r) => r.risk_category === 'Medium').length}
+              value={results.medium_risk_count ?? results.summary?.medium_risk ?? allRows.filter((r) => (r.risk_category || r.risk_level) === 'Medium').length}
               meta="Probability 0.40–0.69"
               badge={<StatusBadge variant="warning">Medium</StatusBadge>}
             />
             <StatCard
               label="Low Risk"
-              value={results.summary?.low_risk ?? allRows.filter((r) => r.risk_category === 'Low').length}
+              value={results.low_risk_count ?? results.summary?.low_risk ?? allRows.filter((r) => (r.risk_category || r.risk_level) === 'Low').length}
               meta="Probability < 0.40"
               badge={<StatusBadge variant="success">Low</StatusBadge>}
             />
             <StatCard
               label="Avg Churn Probability"
-              value={formatPercent(results.summary?.avg_churn_probability ?? (allRows.reduce((s, r) => s + (r.churn_probability ?? 0), 0) / (allRows.length || 1)))}
+              value={formatPercent(results.average_churn_probability ?? results.summary?.avg_churn_probability ?? (allRows.reduce((s, r) => s + (r.churn_probability ?? 0), 0) / (allRows.length || 1)))}
               meta="Across all scored records"
             />
           </div>

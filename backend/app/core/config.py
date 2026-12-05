@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import List
+from typing import List, Optional
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -19,6 +19,13 @@ class Settings(BaseSettings):
     model_artifact_path: str = "artifacts/churn_pipeline_v1.joblib"
     max_csv_upload_mb: int = 10
 
+    # Supabase PostgreSQL & Auth configuration
+    supabase_url: Optional[str] = None
+    supabase_anon_key: Optional[str] = None
+    supabase_service_role_key: Optional[str] = None
+    supabase_jwt_secret: Optional[str] = None
+    database_url: Optional[str] = None
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -29,6 +36,14 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> List[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def is_supabase_configured(self) -> bool:
+        return bool(
+            self.supabase_url
+            and self.supabase_anon_key
+            and "your-project" not in self.supabase_url
+        )
 
     @field_validator("risk_threshold_high", "risk_threshold_medium")
     @classmethod
