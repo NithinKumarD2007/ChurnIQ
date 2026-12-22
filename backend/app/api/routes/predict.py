@@ -47,11 +47,14 @@ async def predict_single(
         features_dict = customer.model_dump(exclude={"customer_id"})
         result = predictor.predict(features_dict)
 
-        # Persist prediction linked to the authenticated user ID (or anonymous)
+        # Persist customer & prediction linked to the authenticated user ID (or anonymous)
         user_id = current_user.id if isinstance(current_user, AuthUser) else None
-        CustomerRepository.get().record_prediction(
+        cid = customer.customer_id or f"PRED-{datetime.now(timezone.utc).strftime('%H%M%S')}"
+        repo = CustomerRepository.get()
+        repo.upsert_customer(features_dict, customer_id=cid)
+        repo.record_prediction(
             {
-                "customer_id": customer.customer_id or f"PRED-{datetime.now(timezone.utc).strftime('%H%M%S')}",
+                "customer_id": cid,
                 "customer_features": features_dict,
                 "prediction": result,
                 "churn_probability": result["churn_probability"],
@@ -163,9 +166,10 @@ async def predict_bulk(
     low_count = sum(1 for r in bulk_results if r["risk_level"] == "Low")
     avg_prob = sum(r["churn_probability"] for r in bulk_results) / len(bulk_results)
 
-    # Persist bulk upload record connected to the user
+    # Persist customer records, bulk upload job, and row-level predictions
     user_id = current_user.id if isinstance(current_user, AuthUser) else None
     repo = CustomerRepository.get()
+    repo.upsert_customers_bulk(cleaned_records)
     upload_record = repo.record_bulk_upload(
         {
             "file_name": file.filename,

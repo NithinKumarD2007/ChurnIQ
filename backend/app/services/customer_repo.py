@@ -47,6 +47,7 @@ class CustomerRepository:
         self._df: Optional[pd.DataFrame] = None
         self._predictions: List[Dict[str, Any]] = []
         self._bulk_uploads: List[Dict[str, Any]] = []
+        self._sb_customers_cache: Optional[pd.DataFrame] = None
         self._load()
 
     @classmethod
@@ -72,15 +73,137 @@ class CustomerRepository:
         self._df = df
         logger.info("Customer repository loaded %d demonstration records.", len(df))
 
+    def _map_feature_row_to_supabase_customer(
+        self, record: Dict[str, Any], customer_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        cid = (customer_id or record.get("customerID") or record.get("customer_id") or "").strip()
+        if not cid:
+            return None
+        sc = str(record.get("SeniorCitizen", "No")).strip()
+        sc_norm = "Yes" if sc in ("1", "true", "True", "yes", "Yes") else "No"
+        churn_val = record.get("Churn")
+        churn_norm = churn_val if churn_val in ("Yes", "No") else None
+        return {
+            "customer_id": cid,
+            "gender": record.get("gender") if record.get("gender") in ("Male", "Female") else None,
+            "senior_citizen": sc_norm,
+            "partner": record.get("Partner") if record.get("Partner") in ("Yes", "No") else None,
+            "dependents": record.get("Dependents") if record.get("Dependents") in ("Yes", "No") else None,
+            "tenure": max(0, int(record.get("tenure", 0) or 0)),
+            "phone_service": record.get("PhoneService") if record.get("PhoneService") in ("Yes", "No") else None,
+            "multiple_lines": record.get("MultipleLines"),
+            "internet_service": record.get("InternetService") if record.get("InternetService") in ("DSL", "Fiber optic", "No") else None,
+            "online_security": record.get("OnlineSecurity"),
+            "online_backup": record.get("OnlineBackup"),
+            "device_protection": record.get("DeviceProtection"),
+            "tech_support": record.get("TechSupport"),
+            "streaming_tv": record.get("StreamingTV"),
+            "streaming_movies": record.get("StreamingMovies"),
+            "contract": record.get("Contract") if record.get("Contract") in ("Month-to-month", "One year", "Two year") else "Month-to-month",
+            "paperless_billing": record.get("PaperlessBilling") if record.get("PaperlessBilling") in ("Yes", "No") else None,
+            "payment_method": record.get("PaymentMethod") or "Electronic check",
+            "monthly_charges": max(0.0, float(record.get("MonthlyCharges", 0.0) or 0.0)),
+            "total_charges": max(0.0, float(record.get("TotalCharges", 0.0) or 0.0)),
+            "churn": churn_norm,
+        }
+
+    def _map_supabase_customer_to_telco(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "customerID": row.get("customer_id"),
+            "gender": row.get("gender") or "Female",
+            "SeniorCitizen": row.get("senior_citizen") or "No",
+            "Partner": row.get("partner") or "No",
+            "Dependents": row.get("dependents") or "No",
+            "tenure": int(row.get("tenure") or 0),
+            "PhoneService": row.get("phone_service") or "No",
+            "MultipleLines": row.get("multiple_lines") or "No",
+            "InternetService": row.get("internet_service") or "No",
+            "OnlineSecurity": row.get("online_security") or "No",
+            "OnlineBackup": row.get("online_backup") or "No",
+            "DeviceProtection": row.get("device_protection") or "No",
+            "TechSupport": row.get("tech_support") or "No",
+            "StreamingTV": row.get("streaming_tv") or "No",
+            "StreamingMovies": row.get("streaming_movies") or "No",
+            "Contract": row.get("contract") or "Month-to-month",
+            "PaperlessBilling": row.get("paperless_billing") or "No",
+            "PaymentMethod": row.get("payment_method") or "Electronic check",
+            "MonthlyCharges": float(row.get("monthly_charges") or 0.0),
+            "TotalCharges": float(row.get("total_charges") or 0.0),
+            "Churn": row.get("churn") or "No",
+        }
+
+    def upsert_customer(self, features: Dict[str, Any], customer_id: Optional[str] = None) -> bool:
+        """Persist a single customer record into Supabase public.customers."""
+        row = self._map_feature_row_to_supabase_customer(features, customer_id=customer_id)
+        if not row:
+            return False
+        headers = self._supabase_headers(prefer="resolution=merge-duplicates,return=minimal")
+        if not headers:
+            return False
+        req = urllib.request.Request(
+            self._supabase_url("customers?on_conflict=customer_id"),
+            data=json.dumps(row).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8):
+                self._sb_customers_cache = None
+                return True
+        except Exception as exc:
+            logger.warning("Supabase customer upsert failed: %s", exc)
+            return False
+
+    def upsert_customers_bulk(self, records: List[Dict[str, Any]], max_rows: int = 500) -> int:
+        """Batch-persist scored CSV customer rows into Supabase public.customers."""
+        rows = []
+        seen_ids = set()
+        for r in records[:max_rows]:
+            mapped = self._map_feature_row_to_supabase_customer(r)
+            if mapped and mapped["customer_id"] not in seen_ids:
+                seen_ids.add(mapped["customer_id"])
+                rows.append(mapped)
+        if not rows:
+            return 0
+        headers = self._supabase_headers(prefer="resolution=merge-duplicates,return=minimal")
+        if not headers:
+            return 0
+        req = urllib.request.Request(
+            self._supabase_url("customers?on_conflict=customer_id"),
+            data=json.dumps(rows).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12):
+                self._sb_customers_cache = None
+                return len(rows)
+        except Exception as exc:
+            logger.warning("Supabase bulk customer upsert failed: %s", exc)
+            return 0
+
+    def _get_active_df(self) -> pd.DataFrame:
+        """Return live Supabase customers DataFrame when populated; fallback to local CSV."""
+        if self._sb_customers_cache is not None and len(self._sb_customers_cache) > 0:
+            return self._sb_customers_cache
+        sb_rows = self._fetch_from_supabase("customers?select=*&order=created_at.desc&limit=1000")
+        if sb_rows is not None and len(sb_rows) > 0:
+            df = pd.DataFrame([self._map_supabase_customer_to_telco(r) for r in sb_rows])
+            self._sb_customers_cache = df
+            return df
+        return self._df if self._df is not None else pd.DataFrame()
+
     @property
     def total_count(self) -> int:
-        return len(self._df) if self._df is not None else 0
+        df = self._get_active_df()
+        return len(df) if df is not None else 0
 
     @property
     def historical_churn_rate(self) -> float:
-        if self._df is None or len(self._df) == 0 or "Churn" not in self._df.columns:
+        df = self._get_active_df()
+        if df is None or len(df) == 0 or "Churn" not in df.columns:
             return 0.2654
-        return round(float((self._df["Churn"] == "Yes").mean()), 4)
+        return round(float((df["Churn"] == "Yes").mean()), 4)
 
     def list_customers(
         self,
@@ -92,10 +215,11 @@ class CustomerRepository:
         sort_by: Optional[str] = None,
         sort_order: str = "desc",
     ) -> Dict[str, Any]:
-        if self._df is None or len(self._df) == 0:
+        df = self._get_active_df()
+        if df is None or len(df) == 0:
             return {"total": 0, "page": page, "page_size": page_size, "total_pages": 0, "items": []}
 
-        filtered = self._df.copy()
+        filtered = df.copy()
 
         if search:
             s = search.strip().lower()
@@ -137,9 +261,10 @@ class CustomerRepository:
         }
 
     def get_customer(self, customer_id: str) -> Optional[Dict[str, Any]]:
-        if self._df is None or len(self._df) == 0:
+        df = self._get_active_df()
+        if df is None or len(df) == 0:
             return None
-        match = self._df[self._df["customerID"] == customer_id]
+        match = df[df["customerID"] == customer_id]
         if match.empty:
             return None
         return match.iloc[0].to_dict()
@@ -418,7 +543,8 @@ class CustomerRepository:
         return rows
 
     def get_dashboard_analytics(self) -> Dict[str, Any]:
-        if self._df is None or len(self._df) == 0:
+        df = self._get_active_df()
+        if df is None or len(df) == 0:
             return {
                 "monthly_charges_comparison": [],
                 "contract_analysis": [],
@@ -426,7 +552,6 @@ class CustomerRepository:
                 "payment_method_analysis": [],
             }
 
-        df = self._df
         retained_avg = float(df.loc[df["Churn"] == "No", "MonthlyCharges"].mean() or 0.0)
         churned_avg = float(df.loc[df["Churn"] == "Yes", "MonthlyCharges"].mean() or 0.0)
         monthly_charges_comparison = [
@@ -455,7 +580,8 @@ class CustomerRepository:
         }
 
     def get_churn_analytics(self) -> Dict[str, Any]:
-        if self._df is None or len(self._df) == 0:
+        df = self._get_active_df()
+        if df is None or len(df) == 0:
             return {
                 "churn_by_contract": [],
                 "churn_by_tenure_group": [],
@@ -463,7 +589,6 @@ class CustomerRepository:
                 "churn_by_internet_service": [],
                 "churn_by_charge_range": [],
             }
-        df = self._df
         return {
             "churn_by_contract": self._churn_rate_by(df, "Contract", "contract"),
             "churn_by_tenure_group": self._churn_rate_by(df, self._tenure_group_series(df), "tenure_group"),
@@ -473,10 +598,10 @@ class CustomerRepository:
         }
 
     def get_customer_segments(self, group_by: str = "contract") -> Dict[str, Any]:
-        if self._df is None or len(self._df) == 0:
+        df = self._get_active_df()
+        if df is None or len(df) == 0:
             return {"groups": [], "high_risk_segments": [], "safe_segments": []}
 
-        df = self._df
         col_map = {
             "contract": df["Contract"],
             "tenure": self._tenure_group_series(df),
