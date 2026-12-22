@@ -1,14 +1,14 @@
-# NEXT_TASK: Live Cloud Deployment & Post-Deploy Verification
+# NEXT_TASK: Redeploy Auth Fix & Configure Production CORS / SMTP
 
 ## Current Task
-Commit and push the verified ChurnIQ repository, deploy the backend to Render and frontend to Vercel, and verify all live production workflows.
+Commit and push the production authentication fixes, update Render `CORS_ORIGINS`, confirm existing Supabase users (or configure custom SMTP), and verify end-to-end production login and protected API calls.
 
 ## Acceptance Criteria
-1. **Git Commit & Push**:
-   - Review `git status` and commit Phases 5–8 changes (confirming `.env` files are excluded).
-2. **Render + Vercel + Supabase Live Setup**:
-   - Deploy `render.yaml` backend service and configure `CORS_ORIGINS`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, and `DATABASE_URL`.
-   - Deploy `frontend/` to Vercel and configure `VITE_API_BASE_URL`, `VITE_SUPABASE_URL`, and `VITE_SUPABASE_ANON_KEY`.
-   - Add the live Vercel URL to Supabase Auth URL Configuration.
-3. **Live Production Verification**:
-   - Verify signup/login, dashboard KPIs, single & bulk CSV prediction, prediction history, logout/protected routes, and add live screenshots to `README.md`.
+1. **Render Configuration**:
+   - Set `CORS_ORIGINS=https://churn-iq-two.vercel.app` on Render (`churniq-api-17r5`).
+2. **Supabase Auth**:
+   - Confirm existing test user(s) in **Supabase Dashboard → Authentication → Users** (or configure custom SMTP to remove the built-in hourly email rate limit).
+   - Ensure `https://churn-iq-two.vercel.app` and `https://churn-iq-two.vercel.app/login` are in **Authentication → URL Configuration**.
+3. **Redeploy & Verify**:
+   - Redeploy Vercel (`churn-iq-two`) and Render (`churniq-api-17r5`).
+   - Verify sign-in with confirmed account, session refresh, `/api/auth/me`, dashboard, prediction, history, and logout.

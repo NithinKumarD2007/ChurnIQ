@@ -165,7 +165,8 @@ async def predict_bulk(
 
     # Persist bulk upload record connected to the user
     user_id = current_user.id if isinstance(current_user, AuthUser) else None
-    CustomerRepository.get().record_bulk_upload(
+    repo = CustomerRepository.get()
+    upload_record = repo.record_bulk_upload(
         {
             "file_name": file.filename,
             "total_records": len(bulk_results),
@@ -175,6 +176,12 @@ async def predict_bulk(
             "average_churn_probability": round(avg_prob, 4),
         },
         user_id=user_id,
+    )
+    repo.record_bulk_predictions(
+        bulk_results,
+        user_id=user_id,
+        bulk_upload_id=upload_record.get("supabase_id"),
+        model_version=predictor.get_info().get("version") or "1.0.0",
     )
 
     return BulkPredictionResponse(

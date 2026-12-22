@@ -1,13 +1,15 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Activity, Eye, EyeOff, UserPlus } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import ErrorBanner from '../components/common/ErrorBanner';
 import FormField from '../components/forms/FormField';
 import { useAuth } from '../context/AuthContext';
 import { validateRegisterForm } from '../utils/validators';
 
 export default function Register() {
+  const navigate = useNavigate();
   const { register, loading } = useAuth();
+  const submittingRef = useRef(false);
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -20,6 +22,7 @@ export default function Register() {
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (submittingRef.current || loading) return;
     setSubmitError('');
     setSuccessMessage('');
 
@@ -32,11 +35,20 @@ export default function Register() {
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
+    submittingRef.current = true;
     try {
-      await register({ fullName, email, password });
-      setSuccessMessage('Account created. Check your inbox to verify your email address.');
+      const result = await register({ fullName, email: email.trim(), password });
+      if (result?.session) {
+        navigate('/dashboard');
+        return;
+      }
+      setSuccessMessage(
+        'Account created. Check your inbox (and spam folder) for the Supabase confirmation link before signing in.'
+      );
     } catch (err) {
       setSubmitError(err?.message || 'Unable to create account.');
+    } finally {
+      submittingRef.current = false;
     }
   }
 

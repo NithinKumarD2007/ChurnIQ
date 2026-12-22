@@ -1,8 +1,8 @@
 # ChurnIQ — Project Status
 
-**Current Phase:** Phase 8 — Production Preparation Complete (Awaiting Git Commit & Live Render/Vercel Deploy)
-**Latest Git Commit:** `8d31330` — Phase 4 Backend API (Phases 5–8 ready to commit)
-**Last Updated:** 2026-12-05 20:25 IST
+**Current Phase:** Phase 8 — Production Auth Investigation & Fix Verified (Ready for Redeploy)
+**Latest Git Commit:** `8d31330` — Phase 4 Backend API (Phases 5–8 + Auth Fix ready to commit)
+**Last Updated:** 2026-12-05 22:25 IST
 
 ---
 
@@ -88,8 +88,8 @@
 
 ---
 
-## ⏳ Remaining — Live Cloud Deployment (User Action / Approval Required)
-- Commit and push changes to GitHub
-- Deploy backend to Render (`render.yaml`) and set production env vars (`CORS_ORIGINS`, Supabase keys, `DATABASE_URL`)
-- Deploy frontend to Vercel (`frontend/vercel.json`) and set `VITE_API_BASE_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`
-- Run live end-to-end verification (signup/login, dashboard, predict, bulk CSV, history, logout) and capture screenshots for `README.md`
+## ⏳ Remaining — Live Cloud Deployment & Config Updates
+- Update Render `CORS_ORIGINS` to include `https://churn-iq-two.vercel.app` (currently returning `Access-Control-Allow-Origin: None` for Vercel origin)
+- Confirm existing unconfirmed Supabase test user(s) in Supabase Dashboard (or configure custom SMTP to lift Supabase's built-in ~2–4 emails/hr rate limit)
+- Commit, push, and redeploy Vercel (`https://churn-iq-two.vercel.app`) & Render (`https://churniq-api-17r5.onrender.com`)
+- Verify live login, dashboard, single/bulk prediction, history, and logout flows with a confirmed account

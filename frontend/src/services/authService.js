@@ -10,13 +10,17 @@ registerAccessTokenProvider(async () => {
   return data.session?.access_token || null;
 });
 
-export async function signInWithEmail({ email, password }) {
+export async function signInWithEmail({ email, password, rememberSession = true }) {
   if (!isSupabaseConfigured() || !supabase) {
     throw new Error(
       'Supabase Auth is not configured. Provide VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
     );
   }
-  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email,
+    password,
+    rememberSession,
+  });
   if (error) throw error;
   return data;
 }
@@ -31,6 +35,7 @@ export async function signUpWithEmail({ fullName, email, password }) {
     email,
     password,
     options: {
+      emailRedirectTo: `${window.location.origin}/login`,
       data: {
         full_name: fullName,
       },

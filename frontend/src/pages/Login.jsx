@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Activity, Eye, EyeOff, LogIn } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import ErrorBanner from '../components/common/ErrorBanner';
@@ -9,6 +9,7 @@ import { validateLoginForm } from '../utils/validators';
 export default function Login() {
   const navigate = useNavigate();
   const { login, loading, authConfigured } = useAuth();
+  const submittingRef = useRef(false);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -19,16 +20,20 @@ export default function Login() {
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (submittingRef.current || loading) return;
     setSubmitError('');
     const errors = validateLoginForm({ email, password });
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
+    submittingRef.current = true;
     try {
-      await login({ email, password, rememberSession });
+      await login({ email: email.trim(), password, rememberSession });
       navigate('/dashboard');
     } catch (err) {
       setSubmitError(err?.message || 'Unable to sign in.');
+    } finally {
+      submittingRef.current = false;
     }
   }
 
@@ -52,10 +57,7 @@ export default function Login() {
         {!authConfigured && (
           <div className="notice-banner info">
             <span>
-              Supabase Auth connects in Phase 5. Validation and form workflows are active; you can also{' '}
-              <Link to="/dashboard" style={{ color: 'var(--color-primary)', fontWeight: 600 }}>
-                preview the dashboard shell
-              </Link>.
+              Supabase Auth is not configured in environment variables.
             </span>
           </div>
         )}

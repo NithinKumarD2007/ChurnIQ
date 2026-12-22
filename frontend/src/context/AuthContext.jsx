@@ -62,10 +62,10 @@ export function AuthProvider({ children }) {
     };
   }, [authConfigured]);
 
-  const login = useCallback(async ({ email, password }) => {
+  const login = useCallback(async ({ email, password, rememberSession = true }) => {
     setLoading(true);
     try {
-      const result = await signInWithEmail({ email, password });
+      const result = await signInWithEmail({ email, password, rememberSession });
       setUser(result?.user || null);
       setSession(result?.session || null);
       return result;

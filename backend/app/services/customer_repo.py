@@ -12,6 +12,8 @@ import csv
 import json
 import logging
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -142,31 +144,107 @@ class CustomerRepository:
             return None
         return match.iloc[0].to_dict()
 
-    def _persist_to_supabase(self, table: str, row: Dict[str, Any]) -> None:
-        """Persist a record to Supabase PostgREST when configured."""
+    def _supabase_headers(self, prefer: str = "return=minimal") -> Optional[Dict[str, str]]:
         settings = get_settings()
         if not settings.is_supabase_configured or not settings.supabase_service_role_key:
-            return
+            return None
         if "your-supabase" in settings.supabase_service_role_key:
-            return
+            return None
+        return {
+            "Content-Type": "application/json",
+            "apikey": settings.supabase_service_role_key,
+            "Authorization": f"Bearer {settings.supabase_service_role_key}",
+            "Prefer": prefer,
+        }
 
-        url = f"{settings.supabase_url.rstrip('/')}/rest/v1/{table}"
+    def _supabase_url(self, path: str) -> str:
+        settings = get_settings()
+        return f"{settings.supabase_url.rstrip('/')}/rest/v1/{path}"
+
+    def _persist_to_supabase(self, table: str, row: Any, returning: bool = False) -> Any:
+        """Persist one or more records to Supabase PostgREST when configured."""
+        headers = self._supabase_headers(
+            prefer="return=representation" if returning else "return=minimal"
+        )
+        if not headers:
+            return None
+
+        url = self._supabase_url(table)
         req = urllib.request.Request(
             url,
             data=json.dumps(row).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "apikey": settings.supabase_service_role_key,
-                "Authorization": f"Bearer {settings.supabase_service_role_key}",
-                "Prefer": "return=minimal",
-            },
+            headers=headers,
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=5):
-                pass
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                if returning:
+                    body = resp.read().decode("utf-8", errors="replace")
+                    return json.loads(body) if body else None
+                return True
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            # Retry without customer_id if FK to public.customers rejects a custom/demo ID
+            if (
+                table == "predictions"
+                and exc.code in (400, 409)
+                and "23503" in err_body
+                and isinstance(row, dict)
+                and row.get("customer_id") is not None
+            ):
+                retry_row = dict(row)
+                retry_row["customer_id"] = None
+                return self._persist_to_supabase(table, retry_row, returning=returning)
+            logger.warning(
+                "Supabase persistence to '%s' failed (HTTP %s): %s",
+                table,
+                exc.code,
+                err_body[:200],
+            )
+            return None
         except Exception as exc:
             logger.warning("Supabase persistence to '%s' failed (falling back to local store): %s", table, exc)
+            return None
+
+    def _fetch_from_supabase(self, query_path: str) -> Optional[List[Dict[str, Any]]]:
+        """Read records from Supabase PostgREST when configured."""
+        headers = self._supabase_headers(prefer="return=representation")
+        if not headers:
+            return None
+
+        req = urllib.request.Request(
+            self._supabase_url(query_path),
+            headers=headers,
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+                return json.loads(body) if body else []
+        except Exception as exc:
+            logger.warning("Supabase read from '%s' failed (falling back to local store): %s", query_path, exc)
+            return None
+
+    def _normalize_prediction_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        risk = row.get("risk_level") or row.get("risk_category")
+        source = row.get("prediction_type") or row.get("prediction_source") or "single"
+        return {
+            "id": str(row.get("id", "")),
+            "user_id": row.get("user_id"),
+            "customer_id": row.get("customer_id"),
+            "bulk_upload_id": row.get("bulk_upload_id"),
+            "prediction_type": source,
+            "prediction_source": source,
+            "churn_probability": float(row.get("churn_probability", 0.0)),
+            "churn_prediction": bool(row.get("churn_prediction", False)),
+            "risk_level": risk,
+            "risk_category": risk,
+            "risk_score": float(row.get("risk_score", 0.0)),
+            "top_risk_factors": row.get("top_risk_factors") or [],
+            "retention_recommendations": row.get("retention_recommendations") or [],
+            "model_version": row.get("model_version", "1.0.0"),
+            "created_at": row.get("created_at"),
+        }
 
     def record_prediction(self, prediction_payload: Dict[str, Any], user_id: Optional[str] = None):
         """Persist prediction outcome with user association for RLS user isolation."""
@@ -177,25 +255,86 @@ class CustomerRepository:
         self._predictions.append(record)
 
         pred_data = record.get("prediction", {})
-        self._persist_to_supabase(
+        inserted = self._persist_to_supabase(
             "predictions",
             {
                 "user_id": user_id,
                 "customer_id": record.get("customer_id"),
-                "prediction_type": "single",
+                "prediction_type": record.get("prediction_source", "single"),
                 "churn_probability": record.get("churn_probability", pred_data.get("churn_probability", 0.0)),
                 "churn_prediction": pred_data.get("churn_prediction", False),
                 "risk_level": record.get("risk_level", pred_data.get("risk_level", "Low")),
                 "risk_score": pred_data.get("risk_score", 0.0),
                 "top_risk_factors": pred_data.get("top_risk_factors", []),
                 "retention_recommendations": pred_data.get("retention_recommendations", []),
-                "model_version": pred_data.get("model_version", "v1"),
+                "model_version": pred_data.get("model_version", "1.0.0"),
             },
+            returning=True,
         )
+        if isinstance(inserted, list) and inserted:
+            record["id"] = str(inserted[0].get("id", record["id"]))
+            record["created_at"] = inserted[0].get("created_at", record["created_at"])
         return record
 
+    def record_bulk_predictions(
+        self,
+        bulk_results: List[Dict[str, Any]],
+        user_id: Optional[str] = None,
+        bulk_upload_id: Optional[str] = None,
+        model_version: str = "1.0.0",
+        max_rows: int = 500,
+    ) -> int:
+        """Persist individual bulk CSV prediction rows so they appear in Prediction History."""
+        rows_to_persist = bulk_results[:max_rows]
+        supabase_batch = []
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        for r in rows_to_persist:
+            cid = r.get("customerID") or r.get("customer_id")
+            risk = r.get("risk_level", "Low")
+            local_record = {
+                "id": f"pred-{len(self._predictions) + 1}",
+                "user_id": user_id,
+                "customer_id": cid,
+                "bulk_upload_id": bulk_upload_id,
+                "prediction_type": "bulk",
+                "prediction_source": "bulk",
+                "churn_probability": r.get("churn_probability", 0.0),
+                "churn_prediction": bool(r.get("churn_prediction", False)),
+                "risk_level": risk,
+                "risk_category": risk,
+                "risk_score": r.get("risk_score", 0.0),
+                "model_version": model_version,
+                "created_at": now_iso,
+            }
+            self._predictions.append(local_record)
+            supabase_batch.append({
+                "user_id": user_id,
+                "customer_id": None,  # Avoid FK failure if CSV contains custom IDs not in public.customers
+                "bulk_upload_id": bulk_upload_id,
+                "prediction_type": "bulk",
+                "churn_probability": r.get("churn_probability", 0.0),
+                "churn_prediction": bool(r.get("churn_prediction", False)),
+                "risk_level": risk,
+                "risk_score": r.get("risk_score", 0.0),
+                "top_risk_factors": [],
+                "retention_recommendations": [],
+                "model_version": model_version,
+            })
+
+        if supabase_batch:
+            self._persist_to_supabase("predictions", supabase_batch, returning=False)
+        return len(rows_to_persist)
+
     def get_prediction_history(self, user_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
-        """Return predictions filtered by user_id to enforce user-specific history isolation."""
+        """Return predictions from Supabase PostgreSQL (filtered by user_id), with local fallback."""
+        params = [f"select=*", f"order=created_at.desc", f"limit={int(limit)}"]
+        if user_id:
+            params.append(f"user_id=eq.{urllib.parse.quote(user_id, safe='')}")
+        sb_rows = self._fetch_from_supabase(f"predictions?{'&'.join(params)}")
+        if sb_rows is not None and len(sb_rows) > 0:
+            return [self._normalize_prediction_row(r) for r in sb_rows]
+
         if user_id:
             user_preds = [p for p in self._predictions if p.get("user_id") == user_id]
         else:
@@ -210,7 +349,7 @@ class CustomerRepository:
         record["created_at"] = datetime.now(timezone.utc).isoformat()
         self._bulk_uploads.append(record)
 
-        self._persist_to_supabase(
+        inserted = self._persist_to_supabase(
             "bulk_uploads",
             {
                 "user_id": user_id,
@@ -221,7 +360,10 @@ class CustomerRepository:
                 "low_risk_count": record.get("low_risk_count", 0),
                 "average_churn_probability": record.get("average_churn_probability", 0.0),
             },
+            returning=True,
         )
+        if isinstance(inserted, list) and inserted:
+            record["supabase_id"] = inserted[0].get("id")
         return record
 
     def list_bulk_uploads(self, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
