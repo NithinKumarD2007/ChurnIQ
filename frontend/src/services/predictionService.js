@@ -23,3 +23,13 @@ export async function getPredictionDetail(predictionId) {
   const response = await apiClient.get(`/api/predictions/${encodeURIComponent(predictionId)}`);
   return response.data;
 }
+
+export async function listBulkUploads(params = {}) {
+  const response = await apiClient.get('/api/bulk-uploads', { params });
+  return response.data;
+}
+
+export async function getBulkUploadResults(uploadId) {
+  const response = await apiClient.get(`/api/bulk-uploads/${encodeURIComponent(uploadId)}`);
+  return response.data;
+}

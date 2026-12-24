@@ -96,6 +96,8 @@ class BulkPredictionRow(BaseModel):
 
 
 class BulkPredictionResponse(BaseModel):
+    bulk_upload_id: Optional[str] = None
+    file_name: Optional[str] = None
     total_records: int
     high_risk_count: int
     medium_risk_count: int
@@ -124,6 +126,8 @@ class PaginatedCustomersResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+    source: str = "empty"
+    upload_id: Optional[str] = None
     items: List[CustomerSummary]
 
 
@@ -141,7 +145,11 @@ class DashboardSummaryResponse(BaseModel):
     predicted_high_risk: int
     predicted_medium_risk: int
     predicted_low_risk: int
-    historical_churn_rate: float
+    historical_churn_rate: Optional[float] = None
+    predicted_churn_rate: Optional[float] = None
+    has_actual_labels: bool = False
+    source: str = "empty"
+    upload_id: Optional[str] = None
     total_predictions_performed: int
     monthly_charges_comparison: List[Dict[str, Any]] = Field(default_factory=list)
     contract_analysis: List[Dict[str, Any]] = Field(default_factory=list)
@@ -158,6 +166,8 @@ class DistributionItem(BaseModel):
 
 class AnalyticsDistributionResponse(BaseModel):
     title: str
+    source: str = "empty"
+    has_actual_labels: bool = False
     data: List[DistributionItem]
 
 

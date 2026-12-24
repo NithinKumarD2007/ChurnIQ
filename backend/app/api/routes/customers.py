@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api", tags=["Customers"])
 @router.get(
     "/customers",
     response_model=PaginatedCustomersResponse,
-    summary="List paginated customers with optional filtering",
+    summary="List paginated customers for active workspace source",
 )
 async def list_customers(
     page: int = Query(1, ge=1, description="Page number"),
@@ -28,14 +28,20 @@ async def list_customers(
     churn: Optional[str] = Query(None, description="Filter by churn status (Yes/No)"),
     churn_status: Optional[str] = Query(None, description="Alias for churn status filter"),
     contract: Optional[str] = Query(None, description="Filter by Contract type"),
-    sort_by: Optional[str] = Query(None, description="Sort column (tenure, monthly_charges, total_charges)"),
+    sort_by: Optional[str] = Query(None, description="Sort column (tenure, monthly_charges, total_charges, churn_probability)"),
     sort_order: str = Query("desc", description="Sort order (asc/desc)"),
+    source: str = Query("latest", description="Workspace source: latest, batch, all, or demo"),
+    upload_id: Optional[str] = Query(None, description="Specific bulk upload ID when source=batch"),
+    current_user: Optional[AuthUser] = Depends(get_current_user_optional),
 ):
     search_val = search if isinstance(search, str) else None
     churn_val = churn if isinstance(churn, str) else (churn_status if isinstance(churn_status, str) else None)
     contract_val = contract if isinstance(contract, str) else None
     sort_by_val = sort_by if isinstance(sort_by, str) else None
     sort_order_val = sort_order if isinstance(sort_order, str) else "desc"
+    source_val = source if isinstance(source, str) else "latest"
+    upload_id_val = upload_id if isinstance(upload_id, str) else None
+    user_id = current_user.id if isinstance(current_user, AuthUser) else None
 
     repo = CustomerRepository.get()
     result = repo.list_customers(
@@ -46,12 +52,17 @@ async def list_customers(
         contract_filter=contract_val,
         sort_by=sort_by_val,
         sort_order=sort_order_val,
+        source=source_val,
+        upload_id=upload_id_val,
+        user_id=user_id,
     )
     return PaginatedCustomersResponse(
         total=result["total"],
         page=result["page"],
         page_size=result["page_size"],
         total_pages=result["total_pages"],
+        source=result.get("source", "empty"),
+        upload_id=result.get("upload_id"),
         items=[CustomerSummary(**item) for item in result["items"]],
     )
 

@@ -166,7 +166,7 @@ async def predict_bulk(
     low_count = sum(1 for r in bulk_results if r["risk_level"] == "Low")
     avg_prob = sum(r["churn_probability"] for r in bulk_results) / len(bulk_results)
 
-    # Persist customer records, bulk upload job, and row-level predictions
+    # Persist customer records, bulk upload job, and row-level predictions linked to batch ID
     user_id = current_user.id if isinstance(current_user, AuthUser) else None
     repo = CustomerRepository.get()
     repo.upsert_customers_bulk(cleaned_records)
@@ -181,14 +181,18 @@ async def predict_bulk(
         },
         user_id=user_id,
     )
+    batch_id = upload_record.get("supabase_id") or upload_record.get("id")
     repo.record_bulk_predictions(
         bulk_results,
+        cleaned_records=cleaned_records,
         user_id=user_id,
-        bulk_upload_id=upload_record.get("supabase_id"),
+        bulk_upload_id=batch_id,
         model_version=predictor.get_info().get("version") or "1.0.0",
     )
 
     return BulkPredictionResponse(
+        bulk_upload_id=str(batch_id) if batch_id else None,
+        file_name=file.filename,
         total_records=len(bulk_results),
         high_risk_count=high_count,
         medium_risk_count=med_count,
@@ -196,3 +200,34 @@ async def predict_bulk(
         average_churn_probability=round(avg_prob, 4),
         results=[BulkPredictionRow(**r) for r in bulk_results],
     )
+
+
+@router.get(
+    "/bulk-uploads",
+    summary="List bulk CSV upload batches for the authenticated user",
+)
+async def list_bulk_uploads(
+    limit: int = 50,
+    current_user: Optional[AuthUser] = Depends(get_current_user_optional),
+):
+    user_id = current_user.id if isinstance(current_user, AuthUser) else None
+    limit_val = limit if isinstance(limit, int) else 50
+    return CustomerRepository.get().list_bulk_uploads(user_id=user_id, limit=limit_val)
+
+
+@router.get(
+    "/bulk-uploads/{upload_id}",
+    summary="Get a bulk upload batch summary and its scored customer rows",
+)
+async def get_bulk_upload_results(
+    upload_id: str,
+    current_user: Optional[AuthUser] = Depends(get_current_user_optional),
+):
+    user_id = current_user.id if isinstance(current_user, AuthUser) else None
+    result = CustomerRepository.get().get_bulk_upload_results(upload_id, user_id=user_id)
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Bulk upload '{upload_id}' not found.",
+        )
+    return result

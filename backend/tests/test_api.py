@@ -20,7 +20,13 @@ from app.api.routes.customers import (
     get_customer_predictions,
     get_prediction_detail,
 )
-from app.api.routes.predict import predict_single, predict_bulk
+from app.api.routes.predict import (
+    predict_single,
+    predict_bulk,
+    list_bulk_uploads,
+    get_bulk_upload_results,
+)
+from app.core.auth import AuthUser
 from app.schemas.prediction import CustomerFeatures
 from fastapi import UploadFile
 
@@ -59,19 +65,22 @@ def test_model_features_endpoint():
 
 
 def test_dashboard_summary_endpoint():
-    dash = run_coro(get_dashboard_summary())
+    dash = run_coro(get_dashboard_summary(source="demo"))
+    assert dash.source == "demo"
+    assert dash.has_actual_labels is True
     assert dash.total_customers > 0
     assert dash.historical_churn_rate > 0.2
 
 
 def test_customers_list_endpoint():
-    resp = run_coro(list_customers(page=1, page_size=10))
+    resp = run_coro(list_customers(page=1, page_size=10, source="demo"))
+    assert resp.source == "demo"
     assert resp.total > 0
     assert len(resp.items) == 10
 
 
 def test_customer_detail_endpoint():
-    resp = run_coro(list_customers(page=1, page_size=1))
+    resp = run_coro(list_customers(page=1, page_size=1, source="demo"))
     first_id = resp.items[0].customerID
     detail = run_coro(get_customer(first_id))
     assert detail.customerID == first_id
@@ -108,29 +117,29 @@ def test_predict_single_endpoint():
 
 
 def test_analytics_endpoints():
-    dist = run_coro(get_churn_distribution())
+    dist = run_coro(get_churn_distribution(source="demo"))
     assert len(dist.data) == 2
-    risk_dist = run_coro(get_risk_distribution())
+    risk_dist = run_coro(get_risk_distribution(source="demo"))
     assert len(risk_dist.data) == 3
 
-    dash = run_coro(get_dashboard_summary())
+    dash = run_coro(get_dashboard_summary(source="demo"))
     assert len(dash.monthly_charges_comparison) == 2
     assert len(dash.contract_analysis) == 3
     assert len(dash.tenure_analysis) == 4
     assert len(dash.payment_method_analysis) == 4
 
-    churn_analytics = run_coro(get_churn_analytics())
+    churn_analytics = run_coro(get_churn_analytics(source="demo"))
     assert len(churn_analytics["churn_by_contract"]) == 3
     assert len(churn_analytics["churn_by_tenure_group"]) == 4
     assert len(churn_analytics["churn_by_internet_service"]) == 3
 
-    segments = run_coro(get_customer_segments(group_by="contract"))
+    segments = run_coro(get_customer_segments(group_by="contract", source="demo"))
     assert len(segments["high_risk_segments"]) > 0
     assert len(segments["groups"]) == 3
 
 
 def test_customer_predictions_and_detail_endpoints():
-    resp = run_coro(list_customers(page=1, page_size=1, sort_by="tenure", sort_order="desc"))
+    resp = run_coro(list_customers(page=1, page_size=1, sort_by="tenure", sort_order="desc", source="demo"))
     cid = resp.items[0].customerID
     payload = CustomerFeatures(
         customer_id=cid,
@@ -196,3 +205,65 @@ def test_bulk_csv_validation_and_prediction():
     with pytest.raises(HTTPException) as exc_ext:
         run_coro(predict_bulk(wrong_ext))
     assert exc_ext.value.status_code == 400
+
+
+def test_workspace_batch_mode_and_isolation(monkeypatch):
+    from fastapi import HTTPException
+    from app.services.customer_repo import CustomerRepository
+
+    class _MockUpload:
+        def __init__(self, filename: str, data: bytes):
+            self.filename = filename
+            self._data = data
+
+        async def read(self) -> bytes:
+            return self._data
+
+    repo = CustomerRepository.get()
+    # Force offline repository mode so tests are deterministic and don't depend on live DB
+    monkeypatch.setattr(repo, "_supabase_headers", lambda prefer="return=minimal": None)
+    repo._bulk_uploads.clear()
+    repo._batch_rows_cache.clear()
+
+    user_a = AuthUser(id="ws-user-a", email="a@churniq.test")
+    user_b = AuthUser(id="ws-user-b", email="b@churniq.test")
+
+    # Empty workspace returns explicit empty source (never demo CSV)
+    empty_dash = run_coro(get_dashboard_summary(source="latest", current_user=user_a))
+    assert empty_dash.source == "empty"
+    assert empty_dash.total_customers == 0
+
+    unlabeled_csv = (
+        "customerID,gender,SeniorCitizen,Partner,Dependents,tenure,PhoneService,MultipleLines,"
+        "InternetService,OnlineSecurity,OnlineBackup,DeviceProtection,TechSupport,StreamingTV,"
+        "StreamingMovies,Contract,PaperlessBilling,PaymentMethod,MonthlyCharges,TotalCharges\n"
+        "WS-1,Female,0,Yes,No,2,Yes,No,Fiber optic,No,No,No,No,Yes,Yes,Month-to-month,Yes,Electronic check,90.00,180.00\n"
+        "WS-2,Male,0,Yes,Yes,60,Yes,Yes,DSL,Yes,Yes,Yes,Yes,No,No,Two year,No,Bank transfer (automatic),55.00,3300.00\n"
+    )
+    resp = run_coro(predict_bulk(_MockUpload("ws_batch.csv", unlabeled_csv.encode("utf-8")), current_user=user_a))
+    assert resp.bulk_upload_id is not None
+    assert resp.file_name == "ws_batch.csv"
+
+    # Batch list & results work for owner and isolate other users
+    batches_a = run_coro(list_bulk_uploads(current_user=user_a))
+    assert len(batches_a) == 1
+    assert batches_a[0]["id"] == resp.bulk_upload_id
+    assert len(run_coro(list_bulk_uploads(current_user=user_b))) == 0
+
+    batch_detail = run_coro(get_bulk_upload_results(resp.bulk_upload_id, current_user=user_a))
+    assert len(batch_detail["results"]) == 2
+    with pytest.raises(HTTPException) as exc_iso:
+        run_coro(get_bulk_upload_results(resp.bulk_upload_id, current_user=user_b))
+    assert exc_iso.value.status_code == 404
+
+    # Latest workspace dashboard reflects unlabeled batch using predicted churn rate
+    live_dash = run_coro(get_dashboard_summary(source="latest", current_user=user_a))
+    assert live_dash.source == "batch"
+    assert live_dash.total_customers == 2
+    assert live_dash.has_actual_labels is False
+    assert live_dash.historical_churn_rate is None
+    assert live_dash.predicted_churn_rate is not None
+
+    live_customers = run_coro(list_customers(page=1, page_size=10, source="latest", current_user=user_a))
+    assert live_customers.total == 2
+    assert live_customers.source == "batch"

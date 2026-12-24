@@ -17,6 +17,8 @@ import ErrorBanner from '../components/common/ErrorBanner';
 import LoadingState from '../components/common/LoadingState';
 import StatCard from '../components/common/StatCard';
 import StatusBadge from '../components/common/StatusBadge';
+import WorkspaceSelector from '../components/common/WorkspaceSelector';
+import { useWorkspace } from '../context/WorkspaceContext';
 import { extractApiError } from '../services/api';
 import {
   getChurnDistribution,
@@ -27,7 +29,7 @@ import { CHART_COLORS } from '../utils/constants';
 import { formatNumber, formatPercent } from '../utils/formatters';
 
 export default function Dashboard() {
-  const [dateRange, setDateRange] = useState('all');
+  const { queryParams, setWorkspaceSelection } = useWorkspace();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [summary, setSummary] = useState(null);
@@ -38,11 +40,10 @@ export default function Dashboard() {
     setLoading(true);
     setError('');
     try {
-      const params = dateRange === 'all' ? {} : { date_range: dateRange };
       const [summaryRes, churnRes, riskRes] = await Promise.all([
-        getDashboardSummary(params),
-        getChurnDistribution(params),
-        getRiskDistribution(params),
+        getDashboardSummary(queryParams),
+        getChurnDistribution(queryParams),
+        getRiskDistribution(queryParams),
       ]);
       setSummary(summaryRes);
       setChurnDist(churnRes);
@@ -55,7 +56,7 @@ export default function Dashboard() {
     } finally {
       setLoading(false);
     }
-  }, [dateRange]);
+  }, [queryParams]);
 
   useEffect(() => {
     loadDashboard();
@@ -95,18 +96,7 @@ export default function Dashboard() {
           </p>
         </div>
         <div className="page-header-actions">
-          <select
-            className="form-select"
-            style={{ width: 170 }}
-            aria-label="Filter dashboard date range"
-            value={dateRange}
-            onChange={(e) => setDateRange(e.target.value)}
-          >
-            <option value="all">All Records</option>
-            <option value="30d">Last 30 Days</option>
-            <option value="90d">Last 90 Days</option>
-            <option value="365d">Last 12 Months</option>
-          </select>
+          <WorkspaceSelector />
           <button
             type="button"
             className="btn btn-secondary"
@@ -136,16 +126,20 @@ export default function Dashboard() {
           subtitle="Fresh account onboarding — no customer records or predictions recorded yet"
         >
           <EmptyState
-            title="No dashboard metrics to display yet"
-            description="All KPIs and charts are computed strictly from real database records and ML prediction outputs. Once the backend API and historical dataset / predictions are active, live analytics will appear here."
+            title="No batch uploaded yet"
+            description="Upload a CSV in Bulk Analysis to see live dashboard metrics, or switch to the IBM Telco Demo Dataset."
             action={
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
-                <Link to="/predict" className="btn btn-primary">
-                  Run Individual Prediction
-                </Link>
-                <Link to="/bulk-analysis" className="btn btn-secondary">
+                <Link to="/bulk-analysis" className="btn btn-primary">
                   Upload Bulk CSV
                 </Link>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setWorkspaceSelection('demo', null)}
+                >
+                  Load Demo Dataset
+                </button>
               </div>
             }
           />
@@ -181,9 +175,21 @@ export default function Dashboard() {
           badge={<StatusBadge variant="success">Low</StatusBadge>}
         />
         <StatCard
-          label="Actual Historical Churn Rate"
-          value={summary ? formatPercent(summary.historical_churn_rate) : '—'}
-          meta="Calculated strictly from records with known historical labels"
+          label={summary?.has_actual_labels ? 'Actual Historical Churn Rate' : 'Predicted Churn Rate'}
+          value={
+            summary
+              ? formatPercent(
+                  summary.has_actual_labels
+                    ? summary.historical_churn_rate
+                    : summary.predicted_churn_rate
+                )
+              : '—'
+          }
+          meta={
+            summary?.has_actual_labels
+              ? 'Calculated from actual Churn labels in dataset'
+              : 'Calculated from ML predictions (unlabeled batch)'
+          }
           icon={Percent}
         />
         <StatCard

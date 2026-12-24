@@ -5,6 +5,8 @@ import ErrorBanner from '../components/common/ErrorBanner';
 import LoadingState from '../components/common/LoadingState';
 import BarMetricChart from '../components/charts/BarMetricChart';
 import EmptyState from '../components/common/EmptyState';
+import WorkspaceSelector from '../components/common/WorkspaceSelector';
+import { useWorkspace } from '../context/WorkspaceContext';
 import { extractApiError } from '../services/api';
 import { getChurnAnalytics, getCustomerSegments } from '../services/analyticsService';
 import { CHART_COLORS } from '../utils/constants';
@@ -60,6 +62,7 @@ function deriveInsights(analytics) {
 }
 
 export default function Analytics() {
+  const { queryParams, setWorkspaceSelection } = useWorkspace();
   const [segmentFilter, setSegmentFilter] = useState('contract');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -71,8 +74,8 @@ export default function Analytics() {
     setError('');
     try {
       const [analyticsRes, segmentsRes] = await Promise.all([
-        getChurnAnalytics(),
-        getCustomerSegments({ group_by: segmentFilter }),
+        getChurnAnalytics(queryParams),
+        getCustomerSegments({ ...queryParams, group_by: segmentFilter }),
       ]);
       setAnalytics(analyticsRes);
       setSegments(segmentsRes);
@@ -83,13 +86,13 @@ export default function Analytics() {
     } finally {
       setLoading(false);
     }
-  }, [segmentFilter]);
+  }, [queryParams, segmentFilter]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
   const insights = deriveInsights(analytics);
 
-  const noData = !analytics;
+  const noData = !analytics || analytics.source === 'empty' || !(analytics.churn_by_contract?.length > 0);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -101,6 +104,7 @@ export default function Analytics() {
           </p>
         </div>
         <div className="page-header-actions">
+          <WorkspaceSelector />
           <select
             className="form-select"
             style={{ width: 170 }}
@@ -133,8 +137,17 @@ export default function Analytics() {
       ) : noData ? (
         <Card>
           <EmptyState
-            title="No analytics data available"
-            description="Analytics panels populate from real aggregated records once the backend /api/analytics/churn and /api/analytics/segments endpoints are live (Phase 4)."
+            title="No batch uploaded yet"
+            description="Upload a CSV in Bulk Analysis to compute live churn analytics, or switch to the IBM Telco Demo Dataset."
+            action={
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setWorkspaceSelection('demo', null)}
+              >
+                Load Demo Dataset
+              </button>
+            }
           />
         </Card>
       ) : (

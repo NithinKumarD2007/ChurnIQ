@@ -4,7 +4,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import Card from '../components/common/Card';
 import ErrorBanner from '../components/common/ErrorBanner';
 import StatusBadge from '../components/common/StatusBadge';
+import WorkspaceSelector from '../components/common/WorkspaceSelector';
 import DataTable from '../components/tables/DataTable';
+import { useWorkspace } from '../context/WorkspaceContext';
 import { extractApiError } from '../services/api';
 import { listCustomers } from '../services/customerService';
 import { formatCurrency, getRiskVariant } from '../utils/formatters';
@@ -12,6 +14,7 @@ import { formatCurrency, getRiskVariant } from '../utils/formatters';
 export default function Customers() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { queryParams } = useWorkspace();
 
   const [search, setSearch] = useState(searchParams.get('search') || '');
   const [churnStatus, setChurnStatus] = useState('all');
@@ -41,6 +44,7 @@ export default function Customers() {
     setError('');
     try {
       const response = await listCustomers({
+        ...queryParams,
         search: search.trim() || undefined,
         churn_status: churnStatus !== 'all' ? churnStatus : undefined,
         contract: contractType !== 'all' ? contractType : undefined,
@@ -59,7 +63,7 @@ export default function Customers() {
     } finally {
       setLoading(false);
     }
-  }, [search, churnStatus, contractType, riskCategory, sortBy, sortOrder, page]);
+  }, [queryParams, search, churnStatus, contractType, riskCategory, sortBy, sortOrder, page]);
 
   useEffect(() => {
     fetchCustomers();
@@ -188,6 +192,9 @@ export default function Customers() {
           <p className="page-header-subtitle">
             Search, filter, and inspect telecom customer attributes and predicted churn risk
           </p>
+        </div>
+        <div className="page-header-actions">
+          <WorkspaceSelector />
         </div>
       </div>
 

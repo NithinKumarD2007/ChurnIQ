@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -18,6 +18,7 @@ import StatusBadge from '../components/common/StatusBadge';
 import DataTable from '../components/tables/DataTable';
 import { extractApiError } from '../services/api';
 import { predictBulkCsv } from '../services/predictionService';
+import { useWorkspace } from '../context/WorkspaceContext';
 import { buildSampleCsvContent, exportRecordsToCsv, parseAndValidateCsv } from '../utils/csvUtils';
 import { formatCurrency, formatPercent, getRiskVariant } from '../utils/formatters';
 
@@ -27,6 +28,12 @@ const PAGE_SIZE = 15;
 export default function BulkAnalysis() {
   const fileInputRef = useRef(null);
   const [dragging, setDragging] = useState(false);
+  const {
+    bulkResults: results,
+    setBulkResults: setResults,
+    registerBulkUploadResult,
+    restoreLatestBatch,
+  } = useWorkspace();
 
   // Upload state
   const [file, setFile] = useState(null);
@@ -34,13 +41,19 @@ export default function BulkAnalysis() {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
 
-  // Results state
-  const [results, setResults] = useState(null); // { summary, rows }
+  // Results filter state
   const [search, setSearch] = useState('');
   const [riskFilter, setRiskFilter] = useState('all');
   const [sortBy, setSortBy] = useState('churn_probability');
   const [sortOrder, setSortOrder] = useState('desc');
   const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    if (!results) {
+      restoreLatestBatch();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function handleFileSelect(selectedFile) {
     if (!selectedFile) return;
@@ -91,7 +104,7 @@ export default function BulkAnalysis() {
     setUploadError('');
     try {
       const response = await predictBulkCsv(file);
-      setResults(response);
+      await registerBulkUploadResult(response);
       setPage(1);
     } catch (err) {
       setUploadError(extractApiError(err, 'Bulk prediction failed.'));

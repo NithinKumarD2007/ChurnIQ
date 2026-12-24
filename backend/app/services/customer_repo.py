@@ -1,25 +1,27 @@
 """
 Customer and Prediction Data Repository.
 
-Operates with hybrid support:
-1. Supabase PostgreSQL persistence (when SUPABASE_URL & DATABASE_URL are configured).
-2. Local persistent store loaded from telco_churn_processed.csv with user-isolated prediction tracking.
+Supports explicit Batch / Workspace modes:
+- source="latest": most recent bulk upload batch for the authenticated user
+- source="batch" (with upload_id): a specific persisted bulk upload batch
+- source="all": all persisted uploaded/scored customer records (no demo CSV)
+- source="demo": explicitly requested IBM Telco reference dataset
+
+Never silently falls back to the demo CSV when the live workspace is empty.
 """
 
 from __future__ import annotations
 
-import csv
 import json
 import logging
 import sys
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-
-import types
+from typing import Any, Dict, List, Optional, Tuple
 
 # Prevent Windows Application Control from failing on optional pyarrow._compute DLL
 if "pyarrow" not in sys.modules:
@@ -47,8 +49,9 @@ class CustomerRepository:
         self._df: Optional[pd.DataFrame] = None
         self._predictions: List[Dict[str, Any]] = []
         self._bulk_uploads: List[Dict[str, Any]] = []
+        self._batch_rows_cache: Dict[str, List[Dict[str, Any]]] = {}
         self._sb_customers_cache: Optional[pd.DataFrame] = None
-        self._load()
+        self._load_demo_csv()
 
     @classmethod
     def get(cls) -> CustomerRepository:
@@ -56,10 +59,10 @@ class CustomerRepository:
             cls._instance = cls()
         return cls._instance
 
-    def _load(self):
+    def _load_demo_csv(self):
         path = DATA_CSV_PATH if DATA_CSV_PATH.exists() else RAW_DATA_PATH
         if not path.exists():
-            logger.warning("Dataset not found at %s", path)
+            logger.warning("Demo dataset not found at %s", path)
             self._df = pd.DataFrame()
             return
 
@@ -71,18 +74,27 @@ class CustomerRepository:
             df["Churn"] = df["Churn"].map({1: "Yes", 0: "No"})
 
         self._df = df
-        logger.info("Customer repository loaded %d demonstration records.", len(df))
+        logger.info("Loaded %d IBM Telco demo records (available via source=demo).", len(df))
+
+    def _normalize_churn_label(self, val: Any) -> Optional[str]:
+        if val is None or (isinstance(val, float) and pd.isna(val)):
+            return None
+        s = str(val).strip()
+        if s in ("Yes", "yes", "1", "true", "True"):
+            return "Yes"
+        if s in ("No", "no", "0", "false", "False"):
+            return "No"
+        return None
 
     def _map_feature_row_to_supabase_customer(
         self, record: Dict[str, Any], customer_id: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
-        cid = (customer_id or record.get("customerID") or record.get("customer_id") or "").strip()
+        cid = str(customer_id or record.get("customerID") or record.get("customer_id") or "").strip()
         if not cid:
             return None
         sc = str(record.get("SeniorCitizen", "No")).strip()
         sc_norm = "Yes" if sc in ("1", "true", "True", "yes", "Yes") else "No"
-        churn_val = record.get("Churn")
-        churn_norm = churn_val if churn_val in ("Yes", "No") else None
+        churn_norm = self._normalize_churn_label(record.get("Churn"))
         return {
             "customer_id": cid,
             "gender": record.get("gender") if record.get("gender") in ("Male", "Female") else None,
@@ -129,8 +141,87 @@ class CustomerRepository:
             "PaymentMethod": row.get("payment_method") or "Electronic check",
             "MonthlyCharges": float(row.get("monthly_charges") or 0.0),
             "TotalCharges": float(row.get("total_charges") or 0.0),
-            "Churn": row.get("churn") or "No",
+            "Churn": self._normalize_churn_label(row.get("churn")),
         }
+
+    def _supabase_headers(self, prefer: str = "return=minimal") -> Optional[Dict[str, str]]:
+        settings = get_settings()
+        if not settings.is_supabase_configured or not settings.supabase_service_role_key:
+            return None
+        if "your-supabase" in settings.supabase_service_role_key:
+            return None
+        return {
+            "Content-Type": "application/json",
+            "apikey": settings.supabase_service_role_key,
+            "Authorization": f"Bearer {settings.supabase_service_role_key}",
+            "Prefer": prefer,
+        }
+
+    def _supabase_url(self, path: str) -> str:
+        settings = get_settings()
+        return f"{settings.supabase_url.rstrip('/')}/rest/v1/{path}"
+
+    def _persist_to_supabase(self, table: str, row: Any, returning: bool = False) -> Any:
+        """Persist one or more records to Supabase PostgREST when configured."""
+        headers = self._supabase_headers(
+            prefer="return=representation" if returning else "return=minimal"
+        )
+        if not headers:
+            return None
+
+        url = self._supabase_url(table)
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(row).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if returning:
+                    body = resp.read().decode("utf-8", errors="replace")
+                    return json.loads(body) if body else None
+                return True
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            # Retry without customer_id if FK to public.customers rejects a custom ID
+            if table == "predictions" and exc.code in (400, 409) and "23503" in err_body:
+                if isinstance(row, dict) and row.get("customer_id") is not None:
+                    retry_row = dict(row)
+                    retry_row["customer_id"] = None
+                    return self._persist_to_supabase(table, retry_row, returning=returning)
+                if isinstance(row, list) and any(r.get("customer_id") is not None for r in row):
+                    retry_batch = [dict(r, customer_id=None) for r in row]
+                    return self._persist_to_supabase(table, retry_batch, returning=returning)
+            logger.warning(
+                "Supabase persistence to '%s' failed (HTTP %s): %s",
+                table,
+                exc.code,
+                err_body[:200],
+            )
+            return None
+        except Exception as exc:
+            logger.warning("Supabase persistence to '%s' failed: %s", table, exc)
+            return None
+
+    def _fetch_from_supabase(self, query_path: str) -> Optional[List[Dict[str, Any]]]:
+        """Read records from Supabase PostgREST when configured."""
+        headers = self._supabase_headers(prefer="return=representation")
+        if not headers:
+            return None
+
+        req = urllib.request.Request(
+            self._supabase_url(query_path),
+            headers=headers,
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+                return json.loads(body) if body else []
+        except Exception as exc:
+            logger.warning("Supabase read from '%s' failed: %s", query_path, exc)
+            return None
 
     def upsert_customer(self, features: Dict[str, Any], customer_id: Optional[str] = None) -> bool:
         """Persist a single customer record into Supabase public.customers."""
@@ -182,174 +273,6 @@ class CustomerRepository:
             logger.warning("Supabase bulk customer upsert failed: %s", exc)
             return 0
 
-    def _get_active_df(self) -> pd.DataFrame:
-        """Return live Supabase customers DataFrame when populated; fallback to local CSV."""
-        if self._sb_customers_cache is not None and len(self._sb_customers_cache) > 0:
-            return self._sb_customers_cache
-        sb_rows = self._fetch_from_supabase("customers?select=*&order=created_at.desc&limit=1000")
-        if sb_rows is not None and len(sb_rows) > 0:
-            df = pd.DataFrame([self._map_supabase_customer_to_telco(r) for r in sb_rows])
-            self._sb_customers_cache = df
-            return df
-        return self._df if self._df is not None else pd.DataFrame()
-
-    @property
-    def total_count(self) -> int:
-        df = self._get_active_df()
-        return len(df) if df is not None else 0
-
-    @property
-    def historical_churn_rate(self) -> float:
-        df = self._get_active_df()
-        if df is None or len(df) == 0 or "Churn" not in df.columns:
-            return 0.2654
-        return round(float((df["Churn"] == "Yes").mean()), 4)
-
-    def list_customers(
-        self,
-        page: int = 1,
-        page_size: int = 10,
-        search: Optional[str] = None,
-        churn_filter: Optional[str] = None,
-        contract_filter: Optional[str] = None,
-        sort_by: Optional[str] = None,
-        sort_order: str = "desc",
-    ) -> Dict[str, Any]:
-        df = self._get_active_df()
-        if df is None or len(df) == 0:
-            return {"total": 0, "page": page, "page_size": page_size, "total_pages": 0, "items": []}
-
-        filtered = df.copy()
-
-        if search:
-            s = search.strip().lower()
-            filtered = filtered[filtered["customerID"].str.lower().str.contains(s, na=False)]
-
-        if churn_filter:
-            normalized = churn_filter.strip().lower()
-            if normalized in ("yes", "churned", "1", "true"):
-                filtered = filtered[filtered["Churn"] == "Yes"]
-            elif normalized in ("no", "retained", "0", "false"):
-                filtered = filtered[filtered["Churn"] == "No"]
-
-        if contract_filter:
-            filtered = filtered[filtered["Contract"] == contract_filter]
-
-        sort_col_map = {
-            "tenure": "tenure",
-            "monthly_charges": "MonthlyCharges",
-            "MonthlyCharges": "MonthlyCharges",
-            "total_charges": "TotalCharges",
-            "TotalCharges": "TotalCharges",
-        }
-        col = sort_col_map.get(sort_by or "")
-        if col and col in filtered.columns:
-            filtered = filtered.sort_values(by=col, ascending=(sort_order == "asc"))
-
-        total = len(filtered)
-        total_pages = max(1, (total + page_size - 1) // page_size)
-        start = (page - 1) * page_size
-        end = start + page_size
-
-        rows = filtered.iloc[start:end].to_dict(orient="records")
-        return {
-            "total": total,
-            "page": page,
-            "page_size": page_size,
-            "total_pages": total_pages,
-            "items": rows,
-        }
-
-    def get_customer(self, customer_id: str) -> Optional[Dict[str, Any]]:
-        df = self._get_active_df()
-        if df is None or len(df) == 0:
-            return None
-        match = df[df["customerID"] == customer_id]
-        if match.empty:
-            return None
-        return match.iloc[0].to_dict()
-
-    def _supabase_headers(self, prefer: str = "return=minimal") -> Optional[Dict[str, str]]:
-        settings = get_settings()
-        if not settings.is_supabase_configured or not settings.supabase_service_role_key:
-            return None
-        if "your-supabase" in settings.supabase_service_role_key:
-            return None
-        return {
-            "Content-Type": "application/json",
-            "apikey": settings.supabase_service_role_key,
-            "Authorization": f"Bearer {settings.supabase_service_role_key}",
-            "Prefer": prefer,
-        }
-
-    def _supabase_url(self, path: str) -> str:
-        settings = get_settings()
-        return f"{settings.supabase_url.rstrip('/')}/rest/v1/{path}"
-
-    def _persist_to_supabase(self, table: str, row: Any, returning: bool = False) -> Any:
-        """Persist one or more records to Supabase PostgREST when configured."""
-        headers = self._supabase_headers(
-            prefer="return=representation" if returning else "return=minimal"
-        )
-        if not headers:
-            return None
-
-        url = self._supabase_url(table)
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(row).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                if returning:
-                    body = resp.read().decode("utf-8", errors="replace")
-                    return json.loads(body) if body else None
-                return True
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            # Retry without customer_id if FK to public.customers rejects a custom/demo ID
-            if (
-                table == "predictions"
-                and exc.code in (400, 409)
-                and "23503" in err_body
-                and isinstance(row, dict)
-                and row.get("customer_id") is not None
-            ):
-                retry_row = dict(row)
-                retry_row["customer_id"] = None
-                return self._persist_to_supabase(table, retry_row, returning=returning)
-            logger.warning(
-                "Supabase persistence to '%s' failed (HTTP %s): %s",
-                table,
-                exc.code,
-                err_body[:200],
-            )
-            return None
-        except Exception as exc:
-            logger.warning("Supabase persistence to '%s' failed (falling back to local store): %s", table, exc)
-            return None
-
-    def _fetch_from_supabase(self, query_path: str) -> Optional[List[Dict[str, Any]]]:
-        """Read records from Supabase PostgREST when configured."""
-        headers = self._supabase_headers(prefer="return=representation")
-        if not headers:
-            return None
-
-        req = urllib.request.Request(
-            self._supabase_url(query_path),
-            headers=headers,
-            method="GET",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                body = resp.read().decode("utf-8", errors="replace")
-                return json.loads(body) if body else []
-        except Exception as exc:
-            logger.warning("Supabase read from '%s' failed (falling back to local store): %s", query_path, exc)
-            return None
-
     def _normalize_prediction_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
         risk = row.get("risk_level") or row.get("risk_category")
         source = row.get("prediction_type") or row.get("prediction_source") or "single"
@@ -357,7 +280,7 @@ class CustomerRepository:
             "id": str(row.get("id", "")),
             "user_id": row.get("user_id"),
             "customer_id": row.get("customer_id"),
-            "bulk_upload_id": row.get("bulk_upload_id"),
+            "bulk_upload_id": str(row.get("bulk_upload_id")) if row.get("bulk_upload_id") else None,
             "prediction_type": source,
             "prediction_source": source,
             "churn_probability": float(row.get("churn_probability", 0.0)),
@@ -404,19 +327,23 @@ class CustomerRepository:
     def record_bulk_predictions(
         self,
         bulk_results: List[Dict[str, Any]],
+        cleaned_records: Optional[List[Dict[str, Any]]] = None,
         user_id: Optional[str] = None,
         bulk_upload_id: Optional[str] = None,
         model_version: str = "1.0.0",
         max_rows: int = 500,
     ) -> int:
-        """Persist individual bulk CSV prediction rows so they appear in Prediction History."""
+        """Persist individual bulk CSV prediction rows linked to a bulk_upload_id."""
         rows_to_persist = bulk_results[:max_rows]
         supabase_batch = []
+        enriched_batch_rows = []
         now_iso = datetime.now(timezone.utc).isoformat()
 
-        for r in rows_to_persist:
+        for idx, r in enumerate(rows_to_persist):
             cid = r.get("customerID") or r.get("customer_id")
             risk = r.get("risk_level", "Low")
+            raw_feat = cleaned_records[idx] if cleaned_records and idx < len(cleaned_records) else {}
+
             local_record = {
                 "id": f"pred-{len(self._predictions) + 1}",
                 "user_id": user_id,
@@ -433,10 +360,35 @@ class CustomerRepository:
                 "created_at": now_iso,
             }
             self._predictions.append(local_record)
+
+            enriched = dict(raw_feat)
+            enriched.update({
+                "customerID": cid or f"ROW-{idx + 1}",
+                "SeniorCitizen": "Yes" if str(raw_feat.get("SeniorCitizen", "No")).strip() in ("1", "true", "True", "yes", "Yes") else "No",
+                "Churn": self._normalize_churn_label(raw_feat.get("Churn")),
+                "churn_probability": float(r.get("churn_probability", 0.0)),
+                "churn_prediction": bool(r.get("churn_prediction", False)),
+                "risk_level": risk,
+                "risk_score": float(r.get("risk_score", 0.0)),
+                "tenure": int(r.get("tenure", raw_feat.get("tenure", 0)) or 0),
+                "MonthlyCharges": float(r.get("MonthlyCharges", raw_feat.get("MonthlyCharges", 0.0)) or 0.0),
+                "TotalCharges": float(raw_feat.get("TotalCharges", 0.0) or 0.0),
+                "Contract": r.get("Contract") or raw_feat.get("Contract") or "Month-to-month",
+                "InternetService": r.get("InternetService") or raw_feat.get("InternetService") or "No",
+                "PaymentMethod": raw_feat.get("PaymentMethod") or "Electronic check",
+                "gender": raw_feat.get("gender") or "Female",
+            })
+            enriched_batch_rows.append(enriched)
+
+            sb_upload_id = (
+                bulk_upload_id
+                if bulk_upload_id and not str(bulk_upload_id).startswith("bulk-")
+                else None
+            )
             supabase_batch.append({
                 "user_id": user_id,
-                "customer_id": None,  # Avoid FK failure if CSV contains custom IDs not in public.customers
-                "bulk_upload_id": bulk_upload_id,
+                "customer_id": cid or None,
+                "bulk_upload_id": sb_upload_id,
                 "prediction_type": "bulk",
                 "churn_probability": r.get("churn_probability", 0.0),
                 "churn_prediction": bool(r.get("churn_prediction", False)),
@@ -447,13 +399,16 @@ class CustomerRepository:
                 "model_version": model_version,
             })
 
+        if bulk_upload_id:
+            self._batch_rows_cache[str(bulk_upload_id)] = enriched_batch_rows
+
         if supabase_batch:
             self._persist_to_supabase("predictions", supabase_batch, returning=False)
         return len(rows_to_persist)
 
     def get_prediction_history(self, user_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
         """Return predictions from Supabase PostgreSQL (filtered by user_id), with local fallback."""
-        params = [f"select=*", f"order=created_at.desc", f"limit={int(limit)}"]
+        params = ["select=*", "order=created_at.desc", f"limit={int(limit)}"]
         if user_id:
             params.append(f"user_id=eq.{urllib.parse.quote(user_id, safe='')}")
         sb_rows = self._fetch_from_supabase(f"predictions?{'&'.join(params)}")
@@ -472,7 +427,6 @@ class CustomerRepository:
         record["user_id"] = user_id
         record["id"] = f"bulk-{len(self._bulk_uploads) + 1}"
         record["created_at"] = datetime.now(timezone.utc).isoformat()
-        self._bulk_uploads.append(record)
 
         inserted = self._persist_to_supabase(
             "bulk_uploads",
@@ -487,14 +441,298 @@ class CustomerRepository:
             },
             returning=True,
         )
-        if isinstance(inserted, list) and inserted:
-            record["supabase_id"] = inserted[0].get("id")
+        if isinstance(inserted, list) and inserted and inserted[0].get("id"):
+            record["supabase_id"] = str(inserted[0]["id"])
+            record["id"] = record["supabase_id"]
+            record["created_at"] = inserted[0].get("created_at", record["created_at"])
+
+        self._bulk_uploads.append(record)
         return record
 
-    def list_bulk_uploads(self, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_bulk_uploads(self, user_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        """Return uploaded batches for the user (newest first)."""
+        params = ["select=*", "order=created_at.desc", f"limit={int(limit)}"]
         if user_id:
-            return [b for b in self._bulk_uploads if b.get("user_id") == user_id]
-        return list(self._bulk_uploads)
+            params.append(f"user_id=eq.{urllib.parse.quote(user_id, safe='')}")
+        sb_rows = self._fetch_from_supabase(f"bulk_uploads?{'&'.join(params)}")
+        if sb_rows is not None:
+            return [
+                {
+                    "id": str(r.get("id")),
+                    "user_id": r.get("user_id"),
+                    "file_name": r.get("file_name"),
+                    "total_records": int(r.get("total_records") or 0),
+                    "high_risk_count": int(r.get("high_risk_count") or 0),
+                    "medium_risk_count": int(r.get("medium_risk_count") or 0),
+                    "low_risk_count": int(r.get("low_risk_count") or 0),
+                    "average_churn_probability": float(r.get("average_churn_probability") or 0.0),
+                    "created_at": r.get("created_at"),
+                }
+                for r in sb_rows
+            ]
+
+        items = [b for b in self._bulk_uploads if b.get("user_id") == user_id] if user_id else list(self._bulk_uploads)
+        return list(reversed(items))[:limit]
+
+    def _get_batch_rows(self, upload_id: str, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Load enriched customer + prediction rows for a specific batch."""
+        cached = self._batch_rows_cache.get(str(upload_id))
+        if cached is not None:
+            return cached
+
+        # Query Supabase predictions linked to this bulk_upload_id
+        params = [
+            "select=*",
+            f"bulk_upload_id=eq.{urllib.parse.quote(str(upload_id), safe='')}",
+            "order=created_at.asc",
+            "limit=1000",
+        ]
+        if user_id:
+            params.append(f"user_id=eq.{urllib.parse.quote(user_id, safe='')}")
+        sb_preds = self._fetch_from_supabase(f"predictions?{'&'.join(params)}")
+        if not sb_preds:
+            return []
+
+        # Enrich with customer feature rows if customer_ids are present
+        customer_ids = list({p.get("customer_id") for p in sb_preds if p.get("customer_id")})
+        customer_map: Dict[str, Dict[str, Any]] = {}
+        if customer_ids:
+            in_list = ",".join(urllib.parse.quote(str(cid), safe="") for cid in customer_ids[:500])
+            sb_custs = self._fetch_from_supabase(f"customers?select=*&customer_id=in.({in_list})")
+            if sb_custs:
+                for c in sb_custs:
+                    mapped = self._map_supabase_customer_to_telco(c)
+                    customer_map[str(mapped["customerID"])] = mapped
+
+        rows = []
+        for idx, p in enumerate(sb_preds):
+            cid = p.get("customer_id") or f"ROW-{idx + 1}"
+            base = dict(customer_map.get(str(cid), {}))
+            base.update({
+                "customerID": cid,
+                "gender": base.get("gender") or "Female",
+                "SeniorCitizen": base.get("SeniorCitizen") or "No",
+                "tenure": int(base.get("tenure") or 0),
+                "Contract": base.get("Contract") or "Month-to-month",
+                "InternetService": base.get("InternetService") or "No",
+                "PaymentMethod": base.get("PaymentMethod") or "Electronic check",
+                "MonthlyCharges": float(base.get("MonthlyCharges") or 0.0),
+                "TotalCharges": float(base.get("TotalCharges") or 0.0),
+                "Churn": self._normalize_churn_label(base.get("Churn")),
+                "churn_probability": float(p.get("churn_probability") or 0.0),
+                "churn_prediction": bool(p.get("churn_prediction", False)),
+                "risk_level": p.get("risk_level") or "Low",
+                "risk_score": float(p.get("risk_score") or 0.0),
+            })
+            rows.append(base)
+        return rows
+
+    def get_bulk_upload_results(
+        self, upload_id: str, user_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Return batch summary and its persisted scored customer rows (user-isolated)."""
+        uploads = self.list_bulk_uploads(user_id=user_id, limit=100)
+        summary = next((u for u in uploads if str(u.get("id")) == str(upload_id)), None)
+        if not summary:
+            return None
+
+        rows = self._get_batch_rows(str(upload_id), user_id=user_id)
+        return {
+            "bulk_upload_id": str(summary["id"]),
+            "file_name": summary.get("file_name"),
+            "total_records": summary.get("total_records", len(rows)),
+            "high_risk_count": summary.get("high_risk_count", 0),
+            "medium_risk_count": summary.get("medium_risk_count", 0),
+            "low_risk_count": summary.get("low_risk_count", 0),
+            "average_churn_probability": summary.get("average_churn_probability", 0.0),
+            "created_at": summary.get("created_at"),
+            "results": rows,
+        }
+
+    def resolve_workspace_df(
+        self,
+        source: str = "latest",
+        upload_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> Tuple[pd.DataFrame, str, Optional[str]]:
+        """
+        Resolve the active workspace DataFrame without silent demo fallback.
+        Returns (dataframe, resolved_source, resolved_upload_id).
+        """
+        src = (source or "latest").strip().lower()
+
+        if src == "demo":
+            df = self._df.copy() if self._df is not None else pd.DataFrame()
+            return df, "demo", None
+
+        if upload_id or src == "batch":
+            target_id = str(upload_id) if upload_id else None
+            if not target_id:
+                return pd.DataFrame(), "empty", None
+            uploads = self.list_bulk_uploads(user_id=user_id, limit=100)
+            if not any(str(u.get("id")) == target_id for u in uploads):
+                return pd.DataFrame(), "empty", None
+            rows = self._get_batch_rows(target_id, user_id=user_id)
+            return (pd.DataFrame(rows) if rows else pd.DataFrame()), "batch", target_id
+
+        if src == "all":
+            sb_custs = self._fetch_from_supabase("customers?select=*&order=created_at.desc&limit=2000")
+            if sb_custs is not None:
+                if not sb_custs:
+                    return pd.DataFrame(), "empty", None
+                df = pd.DataFrame([self._map_supabase_customer_to_telco(r) for r in sb_custs])
+                preds = self.get_prediction_history(user_id=user_id, limit=1000)
+                pred_map: Dict[str, Dict[str, Any]] = {}
+                for p in preds:
+                    cid = p.get("customer_id")
+                    if cid and str(cid) not in pred_map:
+                        pred_map[str(cid)] = p
+                if pred_map:
+                    df["risk_level"] = df["customerID"].map(lambda x: pred_map.get(str(x), {}).get("risk_level"))
+                    df["churn_probability"] = df["customerID"].map(lambda x: pred_map.get(str(x), {}).get("churn_probability"))
+                    df["churn_prediction"] = df["customerID"].map(lambda x: pred_map.get(str(x), {}).get("churn_prediction"))
+                return df, "all", None
+
+            # Offline fallback: aggregate local uploaded batches only (never demo CSV)
+            all_rows: List[Dict[str, Any]] = []
+            for rows in self._batch_rows_cache.values():
+                all_rows.extend(rows)
+            if not all_rows:
+                return pd.DataFrame(), "empty", None
+            return pd.DataFrame(all_rows), "all", None
+
+        # Default: "latest" uploaded batch
+        uploads = self.list_bulk_uploads(user_id=user_id, limit=1)
+        if not uploads:
+            return pd.DataFrame(), "empty", None
+        latest_id = str(uploads[0]["id"])
+        rows = self._get_batch_rows(latest_id, user_id=user_id)
+        if not rows:
+            return pd.DataFrame(), "empty", latest_id
+        return pd.DataFrame(rows), "batch", latest_id
+
+    def _active_label_info(self, df: pd.DataFrame) -> Tuple[Optional[str], bool]:
+        """Return (label_column_name, is_actual_historical_label)."""
+        if df is None or len(df) == 0:
+            return None, False
+        if "Churn" in df.columns:
+            valid = df["Churn"].dropna()
+            if len(valid) > 0 and valid.isin(["Yes", "No"]).any():
+                return "Churn", True
+        if "churn_prediction" in df.columns:
+            valid = df["churn_prediction"].dropna()
+            if len(valid) > 0:
+                return "churn_prediction", False
+        return None, False
+
+    def _with_effective_churn(self, df: pd.DataFrame) -> Tuple[pd.DataFrame, bool]:
+        """Attach `_effective_churn` ('Yes'/'No') using actual Churn if present, else predicted."""
+        col, is_actual = self._active_label_info(df)
+        work = df.copy()
+        if col == "Churn":
+            work["_effective_churn"] = work["Churn"].where(work["Churn"].isin(["Yes", "No"]), None)
+        elif col == "churn_prediction":
+            work["_effective_churn"] = work["churn_prediction"].map(lambda v: "Yes" if bool(v) else "No")
+        else:
+            work["_effective_churn"] = None
+        return work, is_actual
+
+    def list_customers(
+        self,
+        page: int = 1,
+        page_size: int = 10,
+        search: Optional[str] = None,
+        churn_filter: Optional[str] = None,
+        contract_filter: Optional[str] = None,
+        sort_by: Optional[str] = None,
+        sort_order: str = "desc",
+        source: str = "latest",
+        upload_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        df, resolved_source, resolved_upload_id = self.resolve_workspace_df(
+            source=source, upload_id=upload_id, user_id=user_id
+        )
+        if df is None or len(df) == 0:
+            return {
+                "total": 0,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": 0,
+                "source": resolved_source,
+                "upload_id": resolved_upload_id,
+                "items": [],
+            }
+
+        filtered = df.copy()
+        if search:
+            s = search.strip().lower()
+            filtered = filtered[filtered["customerID"].astype(str).str.lower().str.contains(s, na=False)]
+
+        if churn_filter and "Churn" in filtered.columns:
+            normalized = churn_filter.strip().lower()
+            if normalized in ("yes", "churned", "1", "true"):
+                filtered = filtered[filtered["Churn"] == "Yes"]
+            elif normalized in ("no", "retained", "0", "false"):
+                filtered = filtered[filtered["Churn"] == "No"]
+
+        if contract_filter and "Contract" in filtered.columns:
+            filtered = filtered[filtered["Contract"] == contract_filter]
+
+        sort_col_map = {
+            "tenure": "tenure",
+            "monthly_charges": "MonthlyCharges",
+            "MonthlyCharges": "MonthlyCharges",
+            "total_charges": "TotalCharges",
+            "TotalCharges": "TotalCharges",
+            "churn_probability": "churn_probability",
+        }
+        col = sort_col_map.get(sort_by or "")
+        if col and col in filtered.columns:
+            filtered = filtered.sort_values(by=col, ascending=(sort_order == "asc"))
+
+        total = len(filtered)
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        start = (page - 1) * page_size
+        end = start + page_size
+
+        rows = []
+        for r in filtered.iloc[start:end].to_dict(orient="records"):
+            for k in ("Churn", "risk_level", "churn_probability"):
+                if k in r and isinstance(r[k], float) and pd.isna(r[k]):
+                    r[k] = None
+            rows.append(r)
+
+        return {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+            "source": resolved_source,
+            "upload_id": resolved_upload_id,
+            "items": rows,
+        }
+
+    def get_customer(self, customer_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        # Check live batches first
+        for rows in reversed(list(self._batch_rows_cache.values())):
+            for r in rows:
+                if str(r.get("customerID")) == customer_id:
+                    return dict(r)
+
+        # Check Supabase customers
+        sb_rows = self._fetch_from_supabase(
+            f"customers?select=*&customer_id=eq.{urllib.parse.quote(customer_id, safe='')}&limit=1"
+        )
+        if sb_rows:
+            return self._map_supabase_customer_to_telco(sb_rows[0])
+
+        # Check demo CSV explicitly by ID
+        if self._df is not None and len(self._df) > 0:
+            match = self._df[self._df["customerID"] == customer_id]
+            if not match.empty:
+                return match.iloc[0].to_dict()
+        return None
 
     def total_predictions_count(self) -> int:
         return len(self._predictions)
@@ -507,6 +745,13 @@ class CustomerRepository:
         return list(reversed(preds))
 
     def get_prediction_by_id(self, prediction_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        params = ["select=*", f"id=eq.{urllib.parse.quote(prediction_id, safe='')}", "limit=1"]
+        if user_id:
+            params.append(f"user_id=eq.{urllib.parse.quote(user_id, safe='')}")
+        sb_rows = self._fetch_from_supabase(f"predictions?{'&'.join(params)}")
+        if sb_rows:
+            return self._normalize_prediction_row(sb_rows[0])
+
         for p in self._predictions:
             if p.get("id") == prediction_id:
                 if user_id and p.get("user_id") != user_id:
@@ -525,13 +770,14 @@ class CustomerRepository:
         return pd.cut(df["MonthlyCharges"], bins=bins, labels=labels)
 
     def _churn_rate_by(self, df: pd.DataFrame, group_col: Any, key_name: str) -> List[Dict[str, Any]]:
-        grouped = df.groupby(group_col, observed=False)
+        work = df if "_effective_churn" in df.columns else self._with_effective_churn(df)[0]
+        grouped = work.groupby(group_col, observed=False)
         rows = []
         for cat, grp in grouped:
             total = len(grp)
             if total == 0:
                 continue
-            churned = int((grp["Churn"] == "Yes").sum())
+            churned = int((grp["_effective_churn"] == "Yes").sum())
             rate_pct = round((churned / total) * 100, 1)
             rows.append({
                 key_name: str(cat),
@@ -542,28 +788,32 @@ class CustomerRepository:
             })
         return rows
 
-    def get_dashboard_analytics(self) -> Dict[str, Any]:
-        df = self._get_active_df()
+    def get_dashboard_analytics(self, df: pd.DataFrame) -> Dict[str, Any]:
         if df is None or len(df) == 0:
             return {
+                "has_actual_labels": False,
                 "monthly_charges_comparison": [],
                 "contract_analysis": [],
                 "tenure_analysis": [],
                 "payment_method_analysis": [],
             }
 
-        retained_avg = float(df.loc[df["Churn"] == "No", "MonthlyCharges"].mean() or 0.0)
-        churned_avg = float(df.loc[df["Churn"] == "Yes", "MonthlyCharges"].mean() or 0.0)
+        work, is_actual = self._with_effective_churn(df)
+        retained_vals = work.loc[work["_effective_churn"] == "No", "MonthlyCharges"]
+        churned_vals = work.loc[work["_effective_churn"] == "Yes", "MonthlyCharges"]
+        retained_avg = float(retained_vals.mean()) if len(retained_vals) > 0 else 0.0
+        churned_avg = float(churned_vals.mean()) if len(churned_vals) > 0 else 0.0
         monthly_charges_comparison = [
-            {"group": "Retained", "avg_monthly_charges": round(retained_avg, 2)},
-            {"group": "Churned", "avg_monthly_charges": round(churned_avg, 2)},
+            {"group": "Retained" if is_actual else "Predicted Retained", "avg_monthly_charges": round(retained_avg, 2)},
+            {"group": "Churned" if is_actual else "Predicted Churn", "avg_monthly_charges": round(churned_avg, 2)},
         ]
 
-        contract_rows = self._churn_rate_by(df, "Contract", "contract")
-        tenure_rows = self._churn_rate_by(df, self._tenure_group_series(df), "tenure_group")
-        payment_rows = self._churn_rate_by(df, "PaymentMethod", "payment_method")
+        contract_rows = self._churn_rate_by(work, "Contract", "contract")
+        tenure_rows = self._churn_rate_by(work, self._tenure_group_series(work), "tenure_group")
+        payment_rows = self._churn_rate_by(work, "PaymentMethod", "payment_method")
 
         return {
+            "has_actual_labels": is_actual,
             "monthly_charges_comparison": monthly_charges_comparison,
             "contract_analysis": [
                 {"contract": r["contract"], "churned": r["churned"], "retained": r["retained"]}
@@ -579,52 +829,81 @@ class CustomerRepository:
             ],
         }
 
-    def get_churn_analytics(self) -> Dict[str, Any]:
-        df = self._get_active_df()
+    def get_churn_analytics(
+        self, source: str = "latest", upload_id: Optional[str] = None, user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        df, resolved_source, resolved_upload_id = self.resolve_workspace_df(
+            source=source, upload_id=upload_id, user_id=user_id
+        )
         if df is None or len(df) == 0:
             return {
+                "source": resolved_source,
+                "upload_id": resolved_upload_id,
+                "has_actual_labels": False,
                 "churn_by_contract": [],
                 "churn_by_tenure_group": [],
                 "churn_by_payment_method": [],
                 "churn_by_internet_service": [],
                 "churn_by_charge_range": [],
             }
+        work, is_actual = self._with_effective_churn(df)
         return {
-            "churn_by_contract": self._churn_rate_by(df, "Contract", "contract"),
-            "churn_by_tenure_group": self._churn_rate_by(df, self._tenure_group_series(df), "tenure_group"),
-            "churn_by_payment_method": self._churn_rate_by(df, "PaymentMethod", "payment_method"),
-            "churn_by_internet_service": self._churn_rate_by(df, "InternetService", "internet_service"),
-            "churn_by_charge_range": self._churn_rate_by(df, self._charge_range_series(df), "charge_range"),
+            "source": resolved_source,
+            "upload_id": resolved_upload_id,
+            "has_actual_labels": is_actual,
+            "churn_by_contract": self._churn_rate_by(work, "Contract", "contract"),
+            "churn_by_tenure_group": self._churn_rate_by(work, self._tenure_group_series(work), "tenure_group"),
+            "churn_by_payment_method": self._churn_rate_by(work, "PaymentMethod", "payment_method"),
+            "churn_by_internet_service": self._churn_rate_by(work, "InternetService", "internet_service"),
+            "churn_by_charge_range": self._churn_rate_by(work, self._charge_range_series(work), "charge_range"),
         }
 
-    def get_customer_segments(self, group_by: str = "contract") -> Dict[str, Any]:
-        df = self._get_active_df()
+    def get_customer_segments(
+        self,
+        group_by: str = "contract",
+        source: str = "latest",
+        upload_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        df, resolved_source, resolved_upload_id = self.resolve_workspace_df(
+            source=source, upload_id=upload_id, user_id=user_id
+        )
         if df is None or len(df) == 0:
-            return {"groups": [], "high_risk_segments": [], "safe_segments": []}
+            return {
+                "source": resolved_source,
+                "upload_id": resolved_upload_id,
+                "has_actual_labels": False,
+                "groups": [],
+                "high_risk_segments": [],
+                "safe_segments": [],
+            }
 
+        work, is_actual = self._with_effective_churn(df)
         col_map = {
-            "contract": df["Contract"],
-            "tenure": self._tenure_group_series(df),
-            "internet_service": df["InternetService"],
-            "payment_method": df["PaymentMethod"],
+            "contract": work["Contract"],
+            "tenure": self._tenure_group_series(work),
+            "internet_service": work["InternetService"],
+            "payment_method": work["PaymentMethod"],
         }
-        series = col_map.get(group_by, df["Contract"])
+        series = col_map.get(group_by, work["Contract"])
         groups = [
             {"label": r["label"], "total": r["count"], "churned": r["churned"], "churn_rate": r["churn_rate"]}
-            for r in self._churn_rate_by(df, series, "label")
+            for r in self._churn_rate_by(work, series, "label")
         ]
 
-        # Compute real high-risk and safe segment rates from the dataset
-        mtm_fiber = df[(df["Contract"] == "Month-to-month") & (df["InternetService"] == "Fiber optic")]
-        new_echeck = df[(df["tenure"] < 6) & (df["PaymentMethod"] == "Electronic check")]
-        no_tech = df[(df["TechSupport"] == "No") & (df["MonthlyCharges"] > 70)]
-        two_year = df[df["Contract"] == "Two year"]
-        long_tenure = df[df["tenure"] > 48]
+        mtm_fiber = work[(work["Contract"] == "Month-to-month") & (work["InternetService"] == "Fiber optic")]
+        new_echeck = work[(work["tenure"] < 6) & (work["PaymentMethod"] == "Electronic check")]
+        no_tech = work[(work.get("TechSupport", pd.Series(dtype=str)) == "No") & (work["MonthlyCharges"] > 70)] if "TechSupport" in work.columns else work.iloc[0:0]
+        two_year = work[work["Contract"] == "Two year"]
+        long_tenure = work[work["tenure"] > 48]
 
         def rate_of(sub: pd.DataFrame) -> float:
-            return round(float((sub["Churn"] == "Yes").mean()), 4) if len(sub) > 0 else 0.0
+            return round(float((sub["_effective_churn"] == "Yes").mean()), 4) if len(sub) > 0 else 0.0
 
         return {
+            "source": resolved_source,
+            "upload_id": resolved_upload_id,
+            "has_actual_labels": is_actual,
             "groups": groups,
             "high_risk_segments": [
                 {"segment": "Month-to-month + Fiber Optic", "churn_rate": rate_of(mtm_fiber), "recommendation": "Contract incentive & fiber price credit"},
