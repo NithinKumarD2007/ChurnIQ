@@ -59,18 +59,47 @@ export default function Settings() {
     setThresholdMsg('');
     const high = parseFloat(thresholdHigh);
     const medium = parseFloat(thresholdMedium);
-    if (isNaN(high) || high <= 0 || high > 1) {
-      setThresholdError('High risk threshold must be between 0.01 and 1.00.');
+    if (Number.isNaN(high) || high <= 0 || high >= 1) {
+      setThresholdError('High risk threshold must be strictly between 0 and 1 (e.g. 0.70).');
       return;
     }
-    if (isNaN(medium) || medium <= 0 || medium >= high) {
-      setThresholdError('Medium risk threshold must be between 0.01 and less than the High threshold.');
+    if (Number.isNaN(medium) || medium <= 0 || medium >= 1) {
+      setThresholdError('Medium risk threshold must be strictly between 0 and 1 (e.g. 0.40).');
       return;
     }
-    // Thresholds are stored frontend-side until Phase 4 backend config endpoint is live
+    if (medium >= high) {
+      setThresholdError('Medium risk threshold must be strictly less than the High risk threshold (0 < Medium < High < 1).');
+      return;
+    }
+    try {
+      localStorage.setItem(
+        'churniq_risk_thresholds',
+        JSON.stringify({ high, medium })
+      );
+    } catch {
+      // Ignore storage errors
+    }
     setThresholdMsg(
-      `Thresholds saved locally (High ≥ ${(high * 100).toFixed(0)}%, Medium ≥ ${(medium * 100).toFixed(0)}%). These will sync to the backend configuration endpoint in Phase 4.`
+      `Thresholds saved (High ≥ ${(high * 100).toFixed(0)}%, Medium ≥ ${(medium * 100).toFixed(0)}%).`
     );
+  }
+
+  function handleResetThresholds() {
+    setThresholdHigh(String(DEFAULT_RISK_THRESHOLDS.high));
+    setThresholdMedium(String(DEFAULT_RISK_THRESHOLDS.medium));
+    setThresholdError('');
+    setThresholdMsg('Thresholds reset to defaults (High ≥ 70%, Medium ≥ 40%).');
+    try {
+      localStorage.setItem(
+        'churniq_risk_thresholds',
+        JSON.stringify({
+          high: DEFAULT_RISK_THRESHOLDS.high,
+          medium: DEFAULT_RISK_THRESHOLDS.medium,
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
   }
 
   async function handleLogout() {
@@ -225,9 +254,30 @@ export default function Settings() {
           </div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            <StatusBadge variant="danger">High Risk ≥ {(parseFloat(thresholdHigh) * 100 || 70).toFixed(0)}%</StatusBadge>
-            <StatusBadge variant="warning">Medium Risk ≥ {(parseFloat(thresholdMedium) * 100 || 40).toFixed(0)}%</StatusBadge>
-            <StatusBadge variant="success">Low Risk &lt; {(parseFloat(thresholdMedium) * 100 || 40).toFixed(0)}%</StatusBadge>
+            {(() => {
+              const highVal = parseFloat(thresholdHigh);
+              const medVal = parseFloat(thresholdMedium);
+              const valid =
+                !Number.isNaN(highVal) &&
+                !Number.isNaN(medVal) &&
+                medVal > 0 &&
+                medVal < highVal &&
+                highVal < 1;
+              if (!valid) {
+                return (
+                  <StatusBadge variant="danger">
+                    Invalid thresholds — must satisfy 0 &lt; Medium &lt; High &lt; 1
+                  </StatusBadge>
+                );
+              }
+              return (
+                <>
+                  <StatusBadge variant="danger">High Risk ≥ {(highVal * 100).toFixed(0)}%</StatusBadge>
+                  <StatusBadge variant="warning">Medium Risk ≥ {(medVal * 100).toFixed(0)}%</StatusBadge>
+                  <StatusBadge variant="success">Low Risk &lt; {(medVal * 100).toFixed(0)}%</StatusBadge>
+                </>
+              );
+            })()}
           </div>
 
           {thresholdMsg && (
@@ -235,10 +285,13 @@ export default function Settings() {
               <span style={{ fontSize: '0.825rem' }}>{thresholdMsg}</span>
             </div>
           )}
-          <div>
-            <button type="submit" className="btn btn-primary" style={{ alignSelf: 'flex-start' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+            <button type="submit" className="btn btn-primary">
               <Save size={15} />
               <span>Save Thresholds</span>
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={handleResetThresholds}>
+              Reset to Default
             </button>
           </div>
         </form>

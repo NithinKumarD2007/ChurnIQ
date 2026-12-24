@@ -319,14 +319,21 @@ export default function ModelInsights() {
           {featureImportanceData.length > 0 && (
             <Card
               title="Feature Importance (Top 15)"
-              subtitle="Relative predictive contribution of each feature — association, not causation"
+              subtitle="Relative predictive contribution of each feature — horizontal layout for readable labels (association, not causation)"
             >
               <BarMetricChart
                 data={featureImportanceData}
                 xKey="feature"
+                horizontal
+                yAxisWidth={210}
                 bars={[{ dataKey: 'importance', name: 'Importance Score', color: CHART_COLORS.primary }]}
-                height={320}
+                height={460}
               />
+              <div className="notice-banner info" style={{ marginTop: 14, fontSize: '0.8rem' }}>
+                <span>
+                  <strong>Data Hygiene &amp; Collinearity Note:</strong> <code>TotalCharges</code> is strongly correlated with <code>tenure × MonthlyCharges</code>. Tree-based splits (Random Forest) remain robust to monotonic collinearity, and all evaluation metrics are reported strictly on the stratified 20% hold-out test split (n = 1,409) with zero data leakage.
+                </span>
+              </div>
             </Card>
           )}
         </>

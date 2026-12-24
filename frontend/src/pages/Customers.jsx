@@ -18,7 +18,7 @@ export default function Customers() {
 
   const [search, setSearch] = useState(searchParams.get('search') || '');
   const [churnStatus, setChurnStatus] = useState('all');
-  const [contractType, setContractType] = useState('all');
+  const [contractType, setContractType] = useState(searchParams.get('contract') || 'all');
   const [riskCategory, setRiskCategory] = useState('all');
   const [sortBy, setSortBy] = useState('tenure');
   const [sortOrder, setSortOrder] = useState('desc');

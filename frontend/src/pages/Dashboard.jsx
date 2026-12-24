@@ -146,6 +146,31 @@ export default function Dashboard() {
         </Card>
       ) : null}
 
+      {hasRecords && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+          <StatusBadge variant="neutral">n = {formatNumber(summary.sample_size || summary.total_customers)} customers</StatusBadge>
+          {summary.source === 'all' && summary.total_batches > 0 && (
+            <StatusBadge variant="primary">
+              {summary.total_batches} batch{summary.total_batches === 1 ? '' : 'es'} ({formatNumber(summary.raw_total_count)} raw rows deduplicated)
+            </StatusBadge>
+          )}
+          <StatusBadge variant={summary.has_actual_labels ? 'info' : 'warning'}>
+            {summary.has_actual_labels ? 'Actual Historical Labels Present' : 'Predicted Outcomes (Unlabeled Batch)'}
+          </StatusBadge>
+          {summary.is_small_sample && (
+            <StatusBadge variant="warning">Small sample (n &lt; 100) — interpret rates cautiously</StatusBadge>
+          )}
+        </div>
+      )}
+
+      {hasRecords && summary.is_small_sample && (
+        <div className="notice-banner warning" style={{ fontSize: '0.84rem' }}>
+          <span>
+            <strong>Small-sample warning:</strong> This cohort has only {summary.total_customers} records (n &lt; 100). Percentages may swing sharply compared to the 7,043-row training baseline.
+          </span>
+        </div>
+      )}
+
       <div className="kpi-grid">
         <StatCard
           label="Total Customers"
@@ -202,15 +227,19 @@ export default function Dashboard() {
 
       <div className="grid-2">
         <Card
-          title="A. Historical Churn Distribution"
-          subtitle="Known historical outcomes (Churned vs Retained)"
+          title={summary?.has_actual_labels ? 'A. Historical Churn Outcomes' : 'A. Predicted Churn Outcomes'}
+          subtitle={
+            summary?.has_actual_labels
+              ? 'Actual Retained vs Churned labels (separate from model risk tiers)'
+              : 'Binary ML prediction (Retained vs Churn) — not ground-truth labels'
+          }
         >
           <DonutDistributionChart data={churnPieData} />
         </Card>
 
         <Card
           title="B. Predicted Customer Risk Distribution"
-          subtitle="Model-predicted risk tiers (High, Medium, Low)"
+          subtitle="Model-predicted probability risk tiers (High, Medium, Low)"
         >
           <DonutDistributionChart data={riskPieData} />
         </Card>
@@ -226,6 +255,9 @@ export default function Dashboard() {
               { dataKey: 'avg_monthly_charges', name: 'Avg Monthly Charges ($)', color: CHART_COLORS.primary },
             ]}
           />
+          <p style={{ margin: '10px 0 0', fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
+            <strong>Retention Play:</strong> Offer tiered loyalty credits or service bundles to high-bill accounts flagged High Risk.
+          </p>
         </Card>
 
         <Card
@@ -240,11 +272,14 @@ export default function Dashboard() {
               { dataKey: 'retained', name: 'Retained', color: CHART_COLORS.retained },
             ]}
           />
+          <p style={{ margin: '10px 0 0', fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
+            <strong>Retention Play:</strong> Incentivize Month-to-month subscribers to upgrade to 1- or 2-year plans with discounted renewal rates.
+          </p>
         </Card>
 
         <Card
           title="E. Customer Tenure Analysis"
-          subtitle="Customer tenure cohorts against historical churn patterns"
+          subtitle="Customer tenure cohorts against churn patterns"
         >
           <BarMetricChart
             data={summary?.tenure_analysis || []}
@@ -254,6 +289,9 @@ export default function Dashboard() {
             ]}
             yUnit="%"
           />
+          <p style={{ margin: '10px 0 0', fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
+            <strong>Retention Play:</strong> Trigger proactive onboarding check-ins and setup assistance for 0–12 month subscribers.
+          </p>
         </Card>
 
         <Card
@@ -263,11 +301,15 @@ export default function Dashboard() {
           <BarMetricChart
             data={summary?.payment_method_analysis || []}
             xKey="payment_method"
+            horizontal
             bars={[
               { dataKey: 'churned', name: 'Churned', color: CHART_COLORS.churned },
               { dataKey: 'retained', name: 'Retained', color: CHART_COLORS.retained },
             ]}
           />
+          <p style={{ margin: '10px 0 0', fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
+            <strong>Retention Play:</strong> Offer an auto-pay bill credit to move Electronic check payers onto Bank transfer or Credit card.
+          </p>
         </Card>
       </div>
     </div>

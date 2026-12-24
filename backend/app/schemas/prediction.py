@@ -150,6 +150,10 @@ class DashboardSummaryResponse(BaseModel):
     has_actual_labels: bool = False
     source: str = "empty"
     upload_id: Optional[str] = None
+    sample_size: int = 0
+    is_small_sample: bool = False
+    total_batches: int = 0
+    raw_total_count: int = 0
     total_predictions_performed: int
     monthly_charges_comparison: List[Dict[str, Any]] = Field(default_factory=list)
     contract_analysis: List[Dict[str, Any]] = Field(default_factory=list)

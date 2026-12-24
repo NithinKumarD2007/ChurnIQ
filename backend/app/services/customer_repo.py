@@ -223,6 +223,39 @@ class CustomerRepository:
             logger.warning("Supabase read from '%s' failed: %s", query_path, exc)
             return None
 
+    def _fetch_all_from_supabase(
+        self, base_query_path: str, page_size: int = 1000, max_pages: int = 50
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Paginate through Supabase PostgREST to retrieve all matching rows without a 500/1000 cap."""
+        headers = self._supabase_headers(prefer="return=representation")
+        if not headers:
+            return None
+
+        sep = "&" if "?" in base_query_path else "?"
+        all_rows: List[Dict[str, Any]] = []
+        for page in range(max_pages):
+            offset = page * page_size
+            paged_path = f"{base_query_path}{sep}limit={page_size}&offset={offset}"
+            req = urllib.request.Request(
+                self._supabase_url(paged_path),
+                headers=headers,
+                method="GET",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    body = resp.read().decode("utf-8", errors="replace")
+                    chunk = json.loads(body) if body else []
+            except Exception as exc:
+                logger.warning("Supabase paginated read from '%s' failed at offset %d: %s", base_query_path, offset, exc)
+                return all_rows if all_rows else None
+
+            if not chunk:
+                break
+            all_rows.extend(chunk)
+            if len(chunk) < page_size:
+                break
+        return all_rows
+
     def upsert_customer(self, features: Dict[str, Any], customer_id: Optional[str] = None) -> bool:
         """Persist a single customer record into Supabase public.customers."""
         row = self._map_feature_row_to_supabase_customer(features, customer_id=customer_id)
@@ -245,11 +278,11 @@ class CustomerRepository:
             logger.warning("Supabase customer upsert failed: %s", exc)
             return False
 
-    def upsert_customers_bulk(self, records: List[Dict[str, Any]], max_rows: int = 500) -> int:
-        """Batch-persist scored CSV customer rows into Supabase public.customers."""
+    def upsert_customers_bulk(self, records: List[Dict[str, Any]], chunk_size: int = 500) -> int:
+        """Batch-persist ALL scored CSV customer rows into Supabase public.customers in chunks."""
         rows = []
         seen_ids = set()
-        for r in records[:max_rows]:
+        for r in records:
             mapped = self._map_feature_row_to_supabase_customer(r)
             if mapped and mapped["customer_id"] not in seen_ids:
                 seen_ids.add(mapped["customer_id"])
@@ -259,19 +292,24 @@ class CustomerRepository:
         headers = self._supabase_headers(prefer="resolution=merge-duplicates,return=minimal")
         if not headers:
             return 0
-        req = urllib.request.Request(
-            self._supabase_url("customers?on_conflict=customer_id"),
-            data=json.dumps(rows).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=12):
-                self._sb_customers_cache = None
-                return len(rows)
-        except Exception as exc:
-            logger.warning("Supabase bulk customer upsert failed: %s", exc)
-            return 0
+
+        persisted = 0
+        for start in range(0, len(rows), chunk_size):
+            chunk = rows[start : start + chunk_size]
+            req = urllib.request.Request(
+                self._supabase_url("customers?on_conflict=customer_id"),
+                data=json.dumps(chunk).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=20):
+                    persisted += len(chunk)
+            except Exception as exc:
+                logger.warning("Supabase bulk customer upsert failed at offset %d: %s", start, exc)
+                break
+        self._sb_customers_cache = None
+        return persisted
 
     def _normalize_prediction_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
         risk = row.get("risk_level") or row.get("risk_category")
@@ -331,15 +369,14 @@ class CustomerRepository:
         user_id: Optional[str] = None,
         bulk_upload_id: Optional[str] = None,
         model_version: str = "1.0.0",
-        max_rows: int = 500,
+        chunk_size: int = 500,
     ) -> int:
-        """Persist individual bulk CSV prediction rows linked to a bulk_upload_id."""
-        rows_to_persist = bulk_results[:max_rows]
+        """Persist ALL individual bulk CSV prediction rows linked to a bulk_upload_id (no 500 cap)."""
         supabase_batch = []
         enriched_batch_rows = []
         now_iso = datetime.now(timezone.utc).isoformat()
 
-        for idx, r in enumerate(rows_to_persist):
+        for idx, r in enumerate(bulk_results):
             cid = r.get("customerID") or r.get("customer_id")
             risk = r.get("risk_level", "Low")
             raw_feat = cleaned_records[idx] if cleaned_records and idx < len(cleaned_records) else {}
@@ -402,16 +439,20 @@ class CustomerRepository:
         if bulk_upload_id:
             self._batch_rows_cache[str(bulk_upload_id)] = enriched_batch_rows
 
-        if supabase_batch:
-            self._persist_to_supabase("predictions", supabase_batch, returning=False)
-        return len(rows_to_persist)
+        for start in range(0, len(supabase_batch), chunk_size):
+            self._persist_to_supabase("predictions", supabase_batch[start : start + chunk_size], returning=False)
+        return len(bulk_results)
 
-    def get_prediction_history(self, user_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
-        """Return predictions from Supabase PostgreSQL (filtered by user_id), with local fallback."""
-        params = ["select=*", "order=created_at.desc", f"limit={int(limit)}"]
+    def get_prediction_history(self, user_id: Optional[str] = None, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Return predictions from Supabase PostgreSQL (filtered by user_id), without a 50-row cap."""
+        params = ["select=*", "order=created_at.desc"]
         if user_id:
             params.append(f"user_id=eq.{urllib.parse.quote(user_id, safe='')}")
-        sb_rows = self._fetch_from_supabase(f"predictions?{'&'.join(params)}")
+        if limit is not None:
+            params.append(f"limit={int(limit)}")
+            sb_rows = self._fetch_from_supabase(f"predictions?{'&'.join(params)}")
+        else:
+            sb_rows = self._fetch_all_from_supabase(f"predictions?{'&'.join(params)}")
         if sb_rows is not None and len(sb_rows) > 0:
             return [self._normalize_prediction_row(r) for r in sb_rows]
 
@@ -419,7 +460,8 @@ class CustomerRepository:
             user_preds = [p for p in self._predictions if p.get("user_id") == user_id]
         else:
             user_preds = self._predictions
-        return list(reversed(user_preds))[:limit]
+        ordered = list(reversed(user_preds))
+        return ordered[:limit] if limit is not None else ordered
 
     def record_bulk_upload(self, bulk_payload: Dict[str, Any], user_id: Optional[str] = None):
         """Persist bulk upload job linked to authenticated user."""
@@ -475,29 +517,27 @@ class CustomerRepository:
         return list(reversed(items))[:limit]
 
     def _get_batch_rows(self, upload_id: str, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Load enriched customer + prediction rows for a specific batch."""
+        """Load ALL enriched customer + prediction rows for a specific batch (no 1000/500 cap)."""
         cached = self._batch_rows_cache.get(str(upload_id))
         if cached is not None:
             return cached
 
-        # Query Supabase predictions linked to this bulk_upload_id
         params = [
             "select=*",
             f"bulk_upload_id=eq.{urllib.parse.quote(str(upload_id), safe='')}",
             "order=created_at.asc",
-            "limit=1000",
         ]
         if user_id:
             params.append(f"user_id=eq.{urllib.parse.quote(user_id, safe='')}")
-        sb_preds = self._fetch_from_supabase(f"predictions?{'&'.join(params)}")
+        sb_preds = self._fetch_all_from_supabase(f"predictions?{'&'.join(params)}")
         if not sb_preds:
             return []
 
-        # Enrich with customer feature rows if customer_ids are present
         customer_ids = list({p.get("customer_id") for p in sb_preds if p.get("customer_id")})
         customer_map: Dict[str, Dict[str, Any]] = {}
-        if customer_ids:
-            in_list = ",".join(urllib.parse.quote(str(cid), safe="") for cid in customer_ids[:500])
+        for start in range(0, len(customer_ids), 200):
+            chunk_ids = customer_ids[start : start + 200]
+            in_list = ",".join(urllib.parse.quote(str(cid), safe="") for cid in chunk_ids)
             sb_custs = self._fetch_from_supabase(f"customers?select=*&customer_id=in.({in_list})")
             if sb_custs:
                 for c in sb_custs:
@@ -576,12 +616,14 @@ class CustomerRepository:
             return (pd.DataFrame(rows) if rows else pd.DataFrame()), "batch", target_id
 
         if src == "all":
-            sb_custs = self._fetch_from_supabase("customers?select=*&order=created_at.desc&limit=2000")
+            sb_custs = self._fetch_all_from_supabase("customers?select=*&order=created_at.desc")
             if sb_custs is not None:
                 if not sb_custs:
                     return pd.DataFrame(), "empty", None
                 df = pd.DataFrame([self._map_supabase_customer_to_telco(r) for r in sb_custs])
-                preds = self.get_prediction_history(user_id=user_id, limit=1000)
+                # Deduplicate by customerID (keep most recent record)
+                df = df.drop_duplicates(subset=["customerID"], keep="first")
+                preds = self.get_prediction_history(user_id=user_id, limit=None)
                 pred_map: Dict[str, Dict[str, Any]] = {}
                 for p in preds:
                     cid = p.get("customer_id")
@@ -593,13 +635,14 @@ class CustomerRepository:
                     df["churn_prediction"] = df["customerID"].map(lambda x: pred_map.get(str(x), {}).get("churn_prediction"))
                 return df, "all", None
 
-            # Offline fallback: aggregate local uploaded batches only (never demo CSV)
+            # Offline fallback: aggregate & deduplicate local uploaded batches only (never demo CSV)
             all_rows: List[Dict[str, Any]] = []
-            for rows in self._batch_rows_cache.values():
+            for rows in reversed(list(self._batch_rows_cache.values())):
                 all_rows.extend(rows)
             if not all_rows:
                 return pd.DataFrame(), "empty", None
-            return pd.DataFrame(all_rows), "all", None
+            df = pd.DataFrame(all_rows).drop_duplicates(subset=["customerID"], keep="first")
+            return df, "all", None
 
         # Default: "latest" uploaded batch
         uploads = self.list_bulk_uploads(user_id=user_id, limit=1)

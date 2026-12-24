@@ -138,15 +138,15 @@ async def get_customer_predictions(
 
 @router.get(
     "/predictions",
-    summary="List past prediction audit logs (isolated by user when authenticated)",
+    summary="List past prediction audit logs (no 50-record cap; isolated by user when authenticated)",
 )
 async def list_predictions(
-    limit: int = Query(50, ge=1, le=500),
+    limit: Optional[int] = Query(None, ge=1, description="Optional max records (omit for all)"),
     current_user: Optional[AuthUser] = Depends(get_current_user_optional),
 ):
     repo = CustomerRepository.get()
     user_id = current_user.id if isinstance(current_user, AuthUser) else None
-    limit_val = limit if isinstance(limit, int) else 50
+    limit_val = limit if isinstance(limit, int) else None
     return repo.get_prediction_history(user_id=user_id, limit=limit_val)
 
 

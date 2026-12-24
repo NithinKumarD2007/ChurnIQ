@@ -70,20 +70,33 @@ async def get_dashboard_summary(
         if len(valid_pred) > 0:
             predicted_rate = round(float(valid_pred.astype(bool).mean()), 4)
 
-    if "risk_level" in df.columns and df["risk_level"].notna().any():
-        high_risk = int((df["risk_level"] == "High").sum())
-        med_risk = int((df["risk_level"] == "Medium").sum())
-        low_risk = int((df["risk_level"] == "Low").sum())
-        total_preds = int(df["risk_level"].notna().sum())
-    elif resolved_source == "demo":
+    if resolved_source == "demo":
         cm = ChurnPredictor.get().get_metrics().get("confusion_matrix", {})
         high_risk = cm.get("tp", 0) + cm.get("fp", 0)
         low_risk = cm.get("tn", 0) + cm.get("fn", 0)
         med_risk = max(0, total_customers - (high_risk + low_risk))
-        total_preds = len(repo.get_prediction_history(user_id=user_id, limit=500))
+        total_preds = len(repo.get_prediction_history(user_id=user_id, limit=None))
+        total_batches = 0
+        raw_total = total_customers
+    elif resolved_source == "all":
+        uploads = repo.list_bulk_uploads(user_id=user_id, limit=100)
+        total_batches = len(uploads)
+        raw_total = sum(int(u.get("total_records") or 0) for u in uploads)
+        high_risk = int((df["risk_level"] == "High").sum()) if "risk_level" in df.columns else 0
+        med_risk = int((df["risk_level"] == "Medium").sum()) if "risk_level" in df.columns else 0
+        low_risk = int((df["risk_level"] == "Low").sum()) if "risk_level" in df.columns else 0
+        total_preds = int(df["risk_level"].notna().sum()) if "risk_level" in df.columns else 0
     else:
-        high_risk = med_risk = low_risk = 0
-        total_preds = 0
+        total_batches = 1 if resolved_upload_id else 0
+        raw_total = total_customers
+        if "risk_level" in df.columns and df["risk_level"].notna().any():
+            high_risk = int((df["risk_level"] == "High").sum())
+            med_risk = int((df["risk_level"] == "Medium").sum())
+            low_risk = int((df["risk_level"] == "Low").sum())
+            total_preds = int(df["risk_level"].notna().sum())
+        else:
+            high_risk = med_risk = low_risk = 0
+            total_preds = 0
 
     return DashboardSummaryResponse(
         total_customers=total_customers,
@@ -95,6 +108,10 @@ async def get_dashboard_summary(
         has_actual_labels=has_actual,
         source=resolved_source,
         upload_id=resolved_upload_id,
+        sample_size=total_customers,
+        is_small_sample=0 < total_customers < 100,
+        total_batches=total_batches,
+        raw_total_count=raw_total,
         total_predictions_performed=total_preds,
         monthly_charges_comparison=dash_charts["monthly_charges_comparison"],
         contract_analysis=dash_charts["contract_analysis"],
